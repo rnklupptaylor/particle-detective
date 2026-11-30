@@ -3,7 +3,7 @@ const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), out = path.join(root, 'build');
 fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(path.join(out, 'xyz'), { recursive: true });
 const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-const html = rd('src/index.html').replace('/*CSS*/', () => rd('src/app.css')).replace('/*DATA*/', () => rd('data/specimen.json').trim()).replace('/*JS*/', () => rd('src/app.js'));
+const html = rd('src/index.html').replace('/*CSS*/', () => rd('src/app.css')).replace('/*DATA*/', () => rd('data/specimen.json').trim()).replace('/*JS*/', () => { const a = rd('src/app.js'), k = a.indexOf('// ------------------------------------------------------------------ start'); return a.slice(0, k) + rd('src/notebook.js') + '\n' + a.slice(k); });
 fs.writeFileSync(path.join(out, 'index.html'), html);
 for (const f of fs.readdirSync(path.join(root, 'xyz'))) if (f.endsWith('.xyz.gz')) fs.copyFileSync(path.join(root, 'xyz', f), path.join(out, 'xyz', f));
 fs.copyFileSync(path.join(root, '_headers'), path.join(out, '_headers'));

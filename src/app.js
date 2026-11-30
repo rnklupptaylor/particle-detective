@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.1', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.2', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -82,7 +82,7 @@ const P = new Map(DATA.parts.map((p) => [p.n, p]));
 let S = fresh();
 const pass = new Map(); // no -> {el,mo,fo,st}
 let sel = new Set(), draft = null, flash = null, dirty = false;
-function fresh() { return { app: APP.key, version: APP.version, name: '', started: new Date().toISOString(), recs: {} }; }
+function fresh() { return { app: APP.key, version: APP.version, name: '', started: new Date().toISOString(), recs: {}, nb: {} }; }
 const rec = (no) => (S.recs[no] ??= { att: { el: 0, mo: 0, fo: 0, st: 0 } });
 const passOf = (no) => pass.get(no) ?? { el: false, mo: false, fo: false, st: false };
 const nextStep = (no) => { const p = passOf(no); return STEPS.find((s) => !p[s]) ?? 'done'; };
@@ -125,7 +125,7 @@ function buildSilhouette() {
   for (const p of DATA.parts) {
     const c = p.p; let d = '';
     for (let i = 0; i < c.length; i += 2) { d += (i ? 'L' : 'M') + c[i] + ',' + c[i + 1]; x0 = Math.min(x0, c[i]); x1 = Math.max(x1, c[i]); y0 = Math.min(y0, c[i + 1]); y1 = Math.max(y1, c[i + 1]); }
-    p.d = d + 'Z';
+    p.d = d + 'Z'; p.x1 = Math.max(...c.filter((_, i) => i % 2 === 0)); p.y0 = Math.min(...c.filter((_, i) => i % 2 === 1));
     html += `<path class="pt" data-n="${p.n}" d="${d}Z"/>`;
   }
   svg.innerHTML = `<defs id="defs"></defs><g id="under"></g><g id="parts">${html}</g><g id="deco"></g><g id="labels"></g>`;
@@ -163,6 +163,7 @@ function paint() {
     const r = S.recs[p.n];
     if (showF && passOf(p.n).fo && r?.fo) t += `<text class="lab" x="${p.cx}" y="${p.cy}">${esc(labelOf(r))}</text>`;
     else if (showN) t += `<text class="lnum" x="${p.cx}" y="${p.cy}">${p.n}</text>`;
+    if (hasNb(p.n)) t += `<circle class="nbdot" cx="${p.x1}" cy="${p.y0}" r="1.1"><title>Notebook: ${nbCount(p.n)} item(s)</title></circle>`;
   }
   $('#labels').innerHTML = t;
   const tot = [...P.keys()].reduce((a, n) => a + starsOf(n), 0), done = [...P.keys()].filter((n) => starsOf(n) === 4).length;
@@ -221,7 +222,9 @@ function renderPanel() {
       <li>Click a particle here. Hold <kbd>Ctrl</kbd> (or <kbd>⌘</kbd>) to pick several that you think are the same.</li>
       <li>Answer four questions. Each correct answer gives the particle a star.</li>
       <li>Save your progress before you close the page.</li></ol>
-      <p>Drag to move the specimen, and use the mouse wheel or the + and − buttons to zoom.</p></div>`;
+      <p>Drag to move the specimen, and use the mouse wheel or the + and − buttons to zoom. A blue dot marks a particle with notes or images in its notebook.</p></div>`
+      + (nbCount('inbox') ? notebookHtml('inbox') : '');
+    wireNotebook();
     return;
   }
   const nos = [...sel].sort((a, b) => a - b), one = nos.length === 1;
@@ -244,8 +247,9 @@ function renderPanel() {
   });
   if (step === 'done' && flash) { h += flash.html; flash = null; }
   if (step === 'done') h += `<div class="msg ok">${one ? 'This particle is solved: four stars.' : 'All selected particles are solved.'}</div>`;
+  if (one) h += notebookHtml(nos[0]);
   side.innerHTML = h;
-  wire(step, T);
+  wire(step, T); wireNotebook();
 }
 function doneText(no, s) {
   const r = S.recs[no];
@@ -359,35 +363,62 @@ async function check(step, T) {
 // ------------------------------------------------------------------ TEM-view
 const xyzBase = () => new URL('xyz/', location.href).href;
 function script(L, no) {
-  const p = no ? P.get(no) : null;
+  const p = no ? P.get(no) : null, token = Math.random().toString(36).slice(2, 10);
   return `# Particle Detective: the FAU logo specimen, letter ${L}${p ? `, particle ${no}` : ''}
 # Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run.
 LETTER = "${L}"
 GOTO_NM = ${p ? `(${p.s[0].toFixed(1)}, ${p.s[1].toFixed(1)})  # stage position of particle ${no}, in nm` : 'None  # or a stage position (x, y) in nm'}
 URL = "${xyzBase()}FAU_big_${L}.xyz.gz"
+APP = "${location.origin}"
+TOKEN = "${token}"  # the first Run sets up the microscope; every later Run sends what it shows to Particle Detective
 
 import js
+import numpy as np
 import temview as tv
+from pyodide.ffi import to_js
 
 tem = tv.connect()
-if str(getattr(js, "fauLetter", "")) != LETTER:
-    print("Downloading the letter " + LETTER + " (${XYZ_MB[L]} MB) and loading its atoms. This can take a minute...")
-    info = await js.eval("""(async () => {
-        const r = await fetch('""" + URL + """');
-        if (!r.ok) throw new Error('download failed (' + r.status + ')');
-        const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
-        const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + LETTER + """.xyz' }));
-        if (o.error) throw new Error(o.error);
-        return o.json;
-    })()""")
-    js.fauLetter = LETTER
-    print(info)
-tem.set(mode="tem", realistic=True)  # conventional TEM (bright field), physically realistic: shot noise and real detectors
-if GOTO_NM:
-    here = tem.move(0, 0)["stage_um"]
-    tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
-    tem.set(fov_nm=30)
-    print("${p ? `Particle ${no}: t` : 'T'}he stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
+if str(getattr(js, "fauToken", "")) == TOKEN:
+    acq = tem.acquire()
+    st = acq.meta.get("state", {})
+    arrays = [{"name": k, "shape": list(a.shape), "data": to_js(np.ascontiguousarray(a, dtype=np.float32).tobytes())}
+              for k, a in acq.arrays.items() if k != "probe" and a.ndim <= 2 and a.size <= 1100000]
+    cal = {k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}
+    msg = {"app": "particle-detective", "kind": "acq", "letter": LETTER, "mode": acq.meta.get("mode"), "clarity": st.get("clarity"),
+           "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10, "kV": st.get("kV"), "df": st.get("df"),
+           "calibration": cal, "arrays": arrays}
+    js.fauMsg = to_js(msg, dict_converter=js.Object.fromEntries)
+    print(await js.eval("""(async () => {
+        const op = window.opener, app = '""" + APP + """';
+        if (!op || op.closed) return 'Particle Detective is not connected. Open TEM-view with a button in Particle Detective (F, A or U), then run the script again.';
+        return await new Promise((done) => {
+            const t = setTimeout(() => { removeEventListener('message', h); done('No answer from Particle Detective. Is its tab still open?'); }, 5000);
+            function h(e) { if (e.origin !== app || !e.data || e.data.app !== 'particle-detective') return; clearTimeout(t); removeEventListener('message', h); done(e.data.text); }
+            addEventListener('message', h);
+            op.postMessage(window.fauMsg, app);
+        });
+    })()"""))
+else:
+    if str(getattr(js, "fauLetter", "")) != LETTER:
+        print("Downloading the letter " + LETTER + " (${XYZ_MB[L]} MB) and loading its atoms. This can take a minute...")
+        info = await js.eval("""(async () => {
+            const r = await fetch('""" + URL + """');
+            if (!r.ok) throw new Error('download failed (' + r.status + ')');
+            const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+            const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + LETTER + """.xyz' }));
+            if (o.error) throw new Error(o.error);
+            return o.json;
+        })()""")
+        js.fauLetter = LETTER
+        print(info)
+    tem.set(mode="tem", realistic=True)  # conventional TEM (bright field), physically realistic: shot noise and real detectors
+    if GOTO_NM:
+        here = tem.move(0, 0)["stage_um"]
+        tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
+        tem.set(fov_nm=30)
+        print("${p ? `Particle ${no}: t` : 'T'}he stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
+    js.fauToken = TOKEN
+    print("Ready. Press Run again whenever you want to send what TEM-view shows to Particle Detective.")
 `;
 }
 async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
@@ -401,7 +432,8 @@ async function openTemview(noOrLetter) {
     : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>. If you closed the Python window, press the <b>Python</b> button shown in the picture below.</li>')
     + `<li>Click into the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> (on a Mac <kbd>⌘</kbd>) to paste the script${copied ? ' (it is already copied)' : ' below (copy it first)'}.</li>
        <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>
-       <li>${no ? 'The stage moves to the particle. ' : ''}Close the Python window and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>`;
+       <li>${no ? 'The stage moves to the particle. ' : ''}Move the Python window aside and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>
+       <li>Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again. The image (or spectrum and maps) goes to the notebook of the particle in the middle of the field of view, here in Particle Detective.</li>`;
   $('#tvScript').value = t;
   $('#tvModal').hidden = false;
 }
@@ -411,7 +443,7 @@ $$('[data-letter]').forEach((b) => { b.onclick = () => openTemview(b.dataset.let
 
 // ------------------------------------------------------------------ saving
 function snapshot() { return JSON.stringify({ ...S, name: $('#student').value.trim(), saved: new Date().toISOString() }); }
-function saveLocal() { try { localStorage.setItem(APP.key, snapshot()); dirty = false; note('Saved in this browser.'); renderStart(); } catch { note('This browser does not allow saving. Download a progress file instead.'); } }
+function saveLocal() { try { localStorage.setItem(APP.key, snapshot()); dirty = false; note('Saved in this browser.'); renderStart(); } catch { note(Object.values(S.nb || {}).some((x) => x.items.length) ? 'This browser has no room left for your images. Use Download file instead: it keeps everything.' : 'This browser does not allow saving. Download a progress file instead.'); } }
 function download() {
   const name = $('#student').value.trim().replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'student';
   const b = new Blob([snapshot()], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
@@ -421,7 +453,7 @@ function download() {
 async function load(text, from) {
   let d; try { d = JSON.parse(text); } catch { note('This file is not a Particle Detective progress file.'); return false; }
   if (d.app !== APP.key || typeof d.recs !== 'object') { note('This file is not a Particle Detective progress file.'); return false; }
-  S = { ...fresh(), ...d }; $('#student').value = S.name || '';
+  S = { ...fresh(), ...d }; S.nb ??= {}; $('#student').value = S.name || '';
   await verifyAll(); sel = new Set(); draft = null; dirty = false; paint(); renderPanel();
   note(`Progress loaded from ${from}.`); return true;
 }
