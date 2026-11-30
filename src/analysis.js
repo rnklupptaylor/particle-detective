@@ -74,19 +74,3 @@ function quantify(raw, els, { dE = 0.01, kV = 200, fwhm = 128 } = {}) {
   for (const r of res) if (r.chosen) { r.at = (100 * r.c) / tot; r.atErr = (100 * r.cs) / tot; }
   return { res, chi: +chi.toFixed(2), fit: Array.from(fit, (v) => Math.round(v * 10) / 10), fwhm, kV };
 }
-function drawFit(raw, fit, dE, emax = 12) {
-  const W = 680, H = 280, L = 52, R = 12, T = 10, B = 40, cv = document.createElement('canvas'); cv.width = W * 2; cv.height = H * 2;
-  const c = cv.getContext('2d'); c.scale(2, 2); c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
-  const n = Math.min(raw.length, Math.round(emax / dE)), i0 = Math.round(0.15 / dE);
-  let ym = 1; for (let i = i0; i < n; i++) ym = Math.max(ym, raw[i], fit[i]);
-  const X = (e) => L + (e / emax) * (W - L - R), Y = (y) => H - B - (Math.sqrt(Math.max(0, y)) / Math.sqrt(ym)) * (H - T - B);
-  c.strokeStyle = '#999'; c.beginPath(); c.moveTo(L, T); c.lineTo(L, H - B); c.lineTo(W - R, H - B); c.stroke();
-  c.fillStyle = '#333'; c.font = '12px system-ui,sans-serif'; c.textAlign = 'center';
-  for (let e = 0; e <= emax; e += 1) { c.beginPath(); c.moveTo(X(e), H - B); c.lineTo(X(e), H - B + 4); c.stroke(); c.fillText(String(e), X(e), H - B + 16); }
-  c.fillText('Energy (keV)', (L + W - R) / 2, H - 6);
-  c.save(); c.translate(14, (T + H - B) / 2); c.rotate(-Math.PI / 2); c.fillText('Counts (square-root scale)', 0, 0); c.restore();
-  const line = (arr, col, lw) => { c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); for (let i = i0; i < n; i++) { const px = X((i + 0.5) * dE), py = Y(arr[i]); i === i0 ? c.moveTo(px, py) : c.lineTo(px, py); } c.stroke(); };
-  line(raw, '#9aa3ad', 1); line(fit, '#c0392b', 1.4);
-  c.textAlign = 'left'; c.fillStyle = '#9aa3ad'; c.fillText('measured', W - 150, T + 12); c.fillStyle = '#c0392b'; c.fillText('fit', W - 80, T + 12);
-  return cv.toDataURL('image/png');
-}

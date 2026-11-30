@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.3', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.4', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -82,6 +82,8 @@ const P = new Map(DATA.parts.map((p) => [p.n, p]));
 let S = fresh();
 const pass = new Map(); // no -> {el,mo,fo,st}
 let sel = new Set(), draft = null, flash = null, dirty = false;
+const accOpen = { nb: false, id: true }; // which tabs of the particle panel are open
+let copyMode = null; // { from: particle, to: Set of particles } while copying an identity
 function fresh() { return { app: APP.key, version: APP.version, name: '', started: new Date().toISOString(), recs: {}, nb: {} }; }
 const rec = (no) => (S.recs[no] ??= { att: { el: 0, mo: 0, fo: 0, st: 0 } });
 const passOf = (no) => pass.get(no) ?? { el: false, mo: false, fo: false, st: false };
@@ -141,7 +143,7 @@ function paint() {
   let defs = '', under = '', deco = '';
   for (const el of $$('path.pt', svg)) {
     const n = +el.dataset.n, part = P.get(n), r = S.recs[n];
-    el.classList.toggle('sel', sel.has(n));
+    el.classList.toggle('sel', sel.has(n)); el.classList.toggle('tgt', !!copyMode?.to.has(n));
     if (starsOf(n) < 4 || !part.rd) { el.style.fill = col[starsOf(n)]; continue; }
     const c = (d) => BULK[fcanon(d)] ?? '#999', rd = part.rd, d = part.d;
     let base = c(r.fo[0]), ring = 1.0;
@@ -202,8 +204,10 @@ svg.addEventListener('pointerup', (e) => {
   const d = drag; drag = null; if (!d || d.moved) return;
   const t = e.target.closest?.('path.pt');
   const add = e.ctrlKey || e.metaKey || e.shiftKey || multiOn();
-  if (!t) { if (!add) select(new Set()); return; }
-  const n = +t.dataset.n, s = add ? new Set(sel) : new Set();
+  if (!t) { if (!add && !copyMode) select(new Set()); return; }
+  const n = +t.dataset.n;
+  if (copyMode) { if (n !== copyMode.from) { copyMode.to.has(n) ? copyMode.to.delete(n) : copyMode.to.add(n); paint(); renderPanel(); } return; }
+  const s = add ? new Set(sel) : new Set();
   if (add && s.has(n)) s.delete(n); else s.add(n);
   select(s);
 });
@@ -227,6 +231,7 @@ function renderPanel() {
     wireNotebook();
     return;
   }
+  if (copyMode) { side.innerHTML = copyPanel(); wireCopy(); return; }
   const nos = [...sel].sort((a, b) => a - b), one = nos.length === 1;
   const minIdx = Math.min(...nos.map((n) => STEPS.indexOf(nextStep(n)) < 0 ? 4 : STEPS.indexOf(nextStep(n))));
   const step = STEPS[minIdx] ?? 'done';
@@ -235,8 +240,15 @@ function renderPanel() {
   if (draft.step !== step) draft = { step, el: new Set(), mo: '', fo: [], st: [], ord: [] };
   let h = one
     ? `<h2>Particle ${nos[0]} <small class="sub">· letter ${P.get(nos[0]).L}</small> ${starStr(starsOf(nos[0]))}</h2>
-       <p class="sub">Stage position in TEM-view (letter ${P.get(nos[0]).L}): x = ${P.get(nos[0]).s[0].toFixed(1)} nm, y = ${P.get(nos[0]).s[1].toFixed(1)} nm
-       <br><button class="link" id="goto">Show this particle in TEM-view</button></p>`
+       <p class="sub">Stage position in TEM-view (letter ${P.get(nos[0]).L}): x = ${P.get(nos[0]).s[0].toFixed(1)} nm, y = ${P.get(nos[0]).s[1].toFixed(1)} nm</p>
+       <section class="meas"><h3>Manual measurements</h3>
+       <div class="row"><button id="goto">Find particle in TEM-view</button></div>
+       <p class="hint">A script that loads letter ${P.get(nos[0]).L}, centres this particle and leaves the microscope to you. Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again: it goes to this particle's notebook.</p>
+       <h3>Automated measurements</h3>
+       <div class="row rec"><button data-task="tem">TEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button></div>
+       <p class="hint">Each button gives a script that centres the particle, records the measurement and sends it to the notebook below. Diffraction spots are measured, and EDS spectra can be quantified there.</p></section>
+       <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
+       <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">`
     : `<h2>${nos.length} particles selected</h2><p class="sub">${listNos(nos)}. Your answer is checked for each particle separately.</p>`;
   STEPS.forEach((s, i) => {
     const doneAll = nos.every((n) => passOf(n)[s]), cur = s === step, locked = i > minIdx;
@@ -247,9 +259,49 @@ function renderPanel() {
   });
   if (step === 'done' && flash) { h += flash.html; flash = null; }
   if (step === 'done') h += `<div class="msg ok">${one ? 'This particle is solved: four stars.' : 'All selected particles are solved.'}</div>`;
-  if (one) h += notebookHtml(nos[0]);
+  if (step === 'done' && one) h += `<div class="row"><button class="primary" id="copyId">Copy particle identity to another particle</button></div><p class="hint">Found more particles of the same kind? Press this button and click them: every step is checked for each of them.</p>`;
+  if (one) h += '</div></details>';
   side.innerHTML = h;
   wire(step, T); wireNotebook();
+  $('#accNb')?.addEventListener('toggle', (e) => { accOpen.nb = e.target.open; });
+  $('#accId')?.addEventListener('toggle', (e) => { accOpen.id = e.target.open; });
+  $$('#panel .meas [data-task]').forEach((b) => b.addEventListener('click', () => openTemview(nos[0], b.dataset.task)));
+  $('#copyId')?.addEventListener('click', () => { copyMode = { from: nos[0], to: new Set() }; paint(); renderPanel(); });
+}
+function copyPanel() {
+  const c = copyMode, to = [...c.to].sort((a, b) => a - b);
+  return `<h2>Copy the identity of particle ${c.from} ${starStr(4)}</h2>
+    <div class="msg info">Click the particles that you think are the same kind as particle ${c.from}. Click a particle again to remove it. For each particle, every step is checked with the answers of particle ${c.from}, and each check counts as an attempt.</div>
+    <p><b>Copy to:</b> ${to.length ? listNos(to) : 'no particle chosen yet'}</p>
+    <div class="row"><button class="primary" id="cpGo" ${to.length ? '' : 'disabled'}>Copy and check</button><button id="cpCancel">Cancel</button></div>`;
+}
+function wireCopy() {
+  $('#cpCancel').onclick = () => { const f = copyMode.from; copyMode = null; select(new Set([f])); };
+  $('#cpGo').onclick = applyCopy;
+}
+async function applyCopy() {
+  const from = copyMode.from, src = S.recs[from], to = [...copyMode.to].sort((a, b) => a - b), full = [], part = [], none = [], had = [];
+  const ans = { el: canon('el', src.el), mo: moCanon(src.mo, src.shape), fo: canon('fo', src.fo, src.mo), st: canon('st', { parts: src.fo, st: src.st }, src.mo) };
+  for (const n of to) {
+    if (starsOf(n) === 4) { had.push(n); continue; }
+    const r = rec(n);
+    for (const s of STEPS) {
+      if (passOf(n)[s]) continue;
+      r.att[s]++;
+      if ((await H(n, s, ans[s])) !== P.get(n).h[s]) break;
+      if (s === 'el') r.el = [...src.el]; else if (s === 'mo') { r.mo = src.mo; r.shape = src.shape; } else r[s] = structuredClone(src[s]);
+      await verify(n);
+    }
+    await verify(n);
+    (starsOf(n) === 4 ? full : starsOf(n) ? part : none).push(n);
+  }
+  dirty = true; copyMode = null;
+  const m = [];
+  if (full.length) m.push(`<div class="msg ok">★★★★ Same kind as particle ${from}: ${listNos(full)}.</div>`);
+  if (part.length) m.push(`<div class="msg bad">Only partly the same as particle ${from}: ${listNos(part)}. The steps that agree have their stars.</div>`);
+  if (none.length) m.push(`<div class="msg bad">Not the same kind (the elements differ): ${listNos(none)}.</div>`);
+  if (had.length) m.push(`<div class="msg info">Already solved before: ${listNos(had)}.</div>`);
+  sel = new Set([from]); draft = null; flash = { html: m.join('') }; paint(); renderPanel();
 }
 function doneText(no, s) {
   const r = S.recs[no];
@@ -529,3 +581,6 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $$('.mod
 // ------------------------------------------------------------------ start
 if (!window.crypto?.subtle) document.body.innerHTML = '<p style="padding:20px">This page needs a secure (https) connection to check answers.</p>';
 buildSilhouette(); verifyAll().then(() => { paint(); renderPanel(); renderStart(); });
+$('#refHelp').innerHTML = refTable(null);
+if (matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700) $('#mobileWarn').hidden = false;
+$('#mobileOk').onclick = () => { $('#mobileWarn').hidden = true; };
