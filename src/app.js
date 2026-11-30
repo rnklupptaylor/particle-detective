@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.2', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.3', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -362,15 +362,25 @@ async function check(step, T) {
 
 // ------------------------------------------------------------------ TEM-view
 const xyzBase = () => new URL('xyz/', location.href).href;
-function script(L, no) {
+const TASKS = { tem: 'TEM image', diff: 'diffraction pattern (SAED)', eds: 'EDS spectrum' };
+function edsFov(p) { // EDS field of view: the particle and a little of its surroundings
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let i = 0; i < p.p.length; i += 2) { x0 = Math.min(x0, p.p[i]); x1 = Math.max(x1, p.p[i]); y0 = Math.min(y0, p.p[i + 1]); y1 = Math.max(y1, p.p[i + 1]); }
+  return Math.max(8, Math.min(12, Math.round(Math.max(x1 - x0, y1 - y0) * 1.25)));
+}
+function script(L, no, task = null) {
   const p = no ? P.get(no) : null, token = Math.random().toString(36).slice(2, 10);
-  return `# Particle Detective: the FAU logo specimen, letter ${L}${p ? `, particle ${no}` : ''}
-# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run.
+  const head = task
+    ? `# Particle Detective: record the ${TASKS[task]} of particle ${no} (letter ${L})
+# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run. The result goes to the particle's notebook.`
+    : `# Particle Detective: the FAU logo specimen, letter ${L}${p ? `, particle ${no}` : ''}
+# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run.`;
+  return `${head}
 LETTER = "${L}"
 GOTO_NM = ${p ? `(${p.s[0].toFixed(1)}, ${p.s[1].toFixed(1)})  # stage position of particle ${no}, in nm` : 'None  # or a stage position (x, y) in nm'}
 URL = "${xyzBase()}FAU_big_${L}.xyz.gz"
 APP = "${location.origin}"
-TOKEN = "${token}"  # the first Run sets up the microscope; every later Run sends what it shows to Particle Detective
+${task ? `TASK = "${task}"
+PARTICLE = ${no}` : `TOKEN = "${token}"  # the first Run sets up the microscope; every later Run sends what it shows to Particle Detective`}
 
 import js
 import numpy as np
@@ -378,27 +388,8 @@ import temview as tv
 from pyodide.ffi import to_js
 
 tem = tv.connect()
-if str(getattr(js, "fauToken", "")) == TOKEN:
-    acq = tem.acquire()
-    st = acq.meta.get("state", {})
-    arrays = [{"name": k, "shape": list(a.shape), "data": to_js(np.ascontiguousarray(a, dtype=np.float32).tobytes())}
-              for k, a in acq.arrays.items() if k != "probe" and a.ndim <= 2 and a.size <= 1100000]
-    cal = {k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}
-    msg = {"app": "particle-detective", "kind": "acq", "letter": LETTER, "mode": acq.meta.get("mode"), "clarity": st.get("clarity"),
-           "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10, "kV": st.get("kV"), "df": st.get("df"),
-           "calibration": cal, "arrays": arrays}
-    js.fauMsg = to_js(msg, dict_converter=js.Object.fromEntries)
-    print(await js.eval("""(async () => {
-        const op = window.opener, app = '""" + APP + """';
-        if (!op || op.closed) return 'Particle Detective is not connected. Open TEM-view with a button in Particle Detective (F, A or U), then run the script again.';
-        return await new Promise((done) => {
-            const t = setTimeout(() => { removeEventListener('message', h); done('No answer from Particle Detective. Is its tab still open?'); }, 5000);
-            function h(e) { if (e.origin !== app || !e.data || e.data.app !== 'particle-detective') return; clearTimeout(t); removeEventListener('message', h); done(e.data.text); }
-            addEventListener('message', h);
-            op.postMessage(window.fauMsg, app);
-        });
-    })()"""))
-else:
+
+async def load_letter():
     if str(getattr(js, "fauLetter", "")) != LETTER:
         print("Downloading the letter " + LETTER + " (${XYZ_MB[L]} MB) and loading its atoms. This can take a minute...")
         info = await js.eval("""(async () => {
@@ -411,29 +402,75 @@ else:
         })()""")
         js.fauLetter = LETTER
         print(info)
+
+def goto():
+    here = tem.move(0, 0)["stage_um"]
+    tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
+
+async def send(acq, extra={}):
+    st = acq.meta.get("state", {})
+    arrays = [{"name": k, "shape": list(a.shape), "data": to_js(np.ascontiguousarray(a, dtype=np.float32).tobytes())}
+              for k, a in acq.arrays.items() if k != "probe" and a.ndim <= 2 and a.size <= 1100000]
+    cal = {k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}
+    msg = {"app": "particle-detective", "kind": "acq", "letter": LETTER, "mode": acq.meta.get("mode"), "clarity": st.get("clarity"),
+           "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10, "kV": st.get("kV"), "df": st.get("df"),
+           "sa_nm": st.get("sa"), "calibration": cal, "arrays": arrays, **extra}
+    js.fauMsg = to_js(msg, dict_converter=js.Object.fromEntries)
+    return await js.eval("""(async () => {
+        const op = window.opener, app = '""" + APP + """';
+        if (!op || op.closed) return 'Particle Detective is not connected. Open TEM-view with a button in Particle Detective (F, A or U), then run the script again.';
+        return await new Promise((done) => {
+            const t = setTimeout(() => { removeEventListener('message', h); done('No answer from Particle Detective. Is its tab still open?'); }, 5000);
+            function h(e) { if (e.origin !== app || !e.data || e.data.app !== 'particle-detective') return; clearTimeout(t); removeEventListener('message', h); done(e.data.text); }
+            addEventListener('message', h);
+            op.postMessage(window.fauMsg, app);
+        });
+    })()""")
+
+${task ? `await load_letter()
+tem.set(realistic=True)  # physically realistic: shot noise and real detectors
+goto()
+${task === 'tem' ? `tem.set(mode="tem", fov_nm=12)  # conventional TEM (bright field), 12 nm field of view
+acq = tem.acquire()
+extra = {}` : task === 'diff' ? `tem.set(mode="diff")  # selected-area diffraction: the selected area is centred on the particle
+acq = tem.acquire()
+print("Selected area: %.1f nm across (TEM-view's 'Selected area' slider). It should just cover the particle." % acq.meta.get("state", {}).get("sa", 0))
+extra = {}` : `tem.set(mode="eds", fov_nm=${edsFov(p)})  # the particle fills the field of view
+print("Recording an EDS spectrum for 50 s (1000 frames of 50 ms)...")
+acq = tem.acquire(1000)
+try:
+    fwhm = tem.analyze("fit_eds")["truth"]["fwhm_MnKa_eV"]  # the detector's resolution, as calibrated
+except Exception:
+    fwhm = 128
+extra = {"eds_fwhm_eV": fwhm}`}
+extra.update({"particle": PARTICLE, "task": TASK})
+print(await send(acq, extra))` : `if str(getattr(js, "fauToken", "")) == TOKEN:
+    print(await send(tem.acquire()))
+else:
+    await load_letter()
     tem.set(mode="tem", realistic=True)  # conventional TEM (bright field), physically realistic: shot noise and real detectors
     if GOTO_NM:
-        here = tem.move(0, 0)["stage_um"]
-        tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
+        goto()
         tem.set(fov_nm=30)
         print("${p ? `Particle ${no}: t` : 'T'}he stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
     js.fauToken = TOKEN
-    print("Ready. Press Run again whenever you want to send what TEM-view shows to Particle Detective.")
+    print("Ready. Press Run again whenever you want to send what TEM-view shows to Particle Detective.")`}
 `;
 }
 async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
-async function openTemview(noOrLetter) {
+async function openTemview(noOrLetter, task = null) {
   const L = typeof noOrLetter === 'string' ? noOrLetter : P.get(noOrLetter).L, no = typeof noOrLetter === 'number' ? noOrLetter : null;
-  const t = script(L, no), copied = await copy(t);
+  const t = script(L, no, task), copied = await copy(t);
   if (!no) window.open(TEMVIEW, 'temview');
-  $('#tvTitle').textContent = no ? `Show particle ${no} in TEM-view` : `Investigate the ${L} in TEM-view`;
+  $('#tvTitle').textContent = task ? `Record the ${TASKS[task]} of particle ${no}` : no ? `Show particle ${no} in TEM-view` : `Investigate the ${L} in TEM-view`;
   $('#tvSteps').innerHTML = (no
     ? `<li>Go to your TEM-view tab. If it is closed, <a href="${TEMVIEW}" target="temview">open TEM-view</a> again.</li><li>Open the Python window if it is not open: press the <b>Python</b> button shown in the picture below.</li>`
     : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>. If you closed the Python window, press the <b>Python</b> button shown in the picture below.</li>')
     + `<li>Click into the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> (on a Mac <kbd>⌘</kbd>) to paste the script${copied ? ' (it is already copied)' : ' below (copy it first)'}.</li>
-       <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>
+       <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>`
+    + (task ? `<li>The stage moves to the particle, TEM-view records the ${TASKS[task]}${task === 'eds' ? ' (50 s of acquisition, a few seconds of computing)' : ''} and sends it to this particle's notebook. Run it again to record another one.</li>` : `
        <li>${no ? 'The stage moves to the particle. ' : ''}Move the Python window aside and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>
-       <li>Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again. The image (or spectrum and maps) goes to the notebook of the particle in the middle of the field of view, here in Particle Detective.</li>`;
+       <li>Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again. The image (or spectrum and maps) goes to the notebook of the particle in the middle of the field of view, here in Particle Detective.</li>`);
   $('#tvScript').value = t;
   $('#tvModal').hidden = false;
 }

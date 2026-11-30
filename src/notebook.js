@@ -85,9 +85,11 @@ function renderArray(a, d) {
     let x0 = 0, dx = 1, unit = '';
     if (cal.energy_keV_per_bin) { dx = cal.energy_keV_per_bin; x0 = cal.energy_start_keV ?? 0; unit = 'keV'; }
     else if (cal.energy_eV_per_channel) { dx = cal.energy_eV_per_channel; x0 = cal.energy_start_eV ?? 0; unit = 'eV'; }
-    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true };
+    const keep = unit === 'keV' ? { raw: Array.from(v, Math.round), dE: dx } : {};
+    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true, ...keep };
   }
   const [h, w] = a.shape, log = a.name === 'diffractogram' || a.name === 'pattern';
+  if (a.name === 'pattern' && cal.k_per_px_invA) return { name: a.name, label, img: drawImage(v, w, h, log), w, h, kpp: cal.k_per_px_invA, spots: findSpots(v, w, h, cal.k_per_px_invA) };
   const px = a.name === 'image' || a.name === 'virtual_image' ? cal.pixel_A : a.name.startsWith('map') ? cal.map_pixel_A : null;
   return { name: a.name, label, img: drawImage(v, w, h, log), w, h, px_nm: px ? px / 10 : null };
 }
@@ -99,15 +101,17 @@ function receive(d) {
   if (!L) return 'This script does not belong to a letter of the FAU specimen.';
   const panels = (d.arrays || []).filter((a) => a.shape.length <= 2).map((a) => renderArray(a, d));
   if (!panels.length) return 'TEM-view sent no image or spectrum.';
-  const no = particleAt(L, d.x_nm, d.y_nm, d.fov_nm);
+  const no = P.has(d.particle) ? d.particle : particleAt(L, d.x_nm, d.y_nm, d.fov_nm);
   const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: new Date().toISOString(), from: 'TEM-view', L,
-    mode: d.mode, clarity: d.clarity, fov_nm: d.fov_nm, x_nm: d.x_nm, y_nm: d.y_nm, kV: d.kV, df: d.df, panels };
+    mode: d.mode, clarity: d.clarity, fov_nm: d.fov_nm, x_nm: d.x_nm, y_nm: d.y_nm, kV: d.kV, df: d.df, sa_nm: d.sa_nm, eds_fwhm: d.eds_fwhm_eV, task: d.task, panels };
   nbOf(no ?? 'inbox').items.push(item); dirty = true;
   paint(); refreshNotebook();
   const what = panels.map((p) => p.label).join(', ');
+  const sp = panels.find((q) => q.spots);
+  const extraTxt = sp ? ` ${sp.spots.length} diffraction spot${sp.spots.length === 1 ? '' : 's'} found${sp.spots.length ? ': d = ' + spotGroups(sp.spots).map((q) => q.d.toFixed(2)).join(', ') + ' Å' : ''}.` : '';
   const where = no ? `particle ${no} (letter ${L})` : `"Images not linked to a particle" (${d.fov_nm > 60 ? 'the field of view is larger than 60 nm' : 'there is no particle in the middle of the field of view'})`;
   note(`From TEM-view: ${what}. Filed under ${where}. Remember to Save.`);
-  return `Sent to Particle Detective: ${what}. Filed under ${where}. Remember to save your progress there.`;
+  return `Sent to Particle Detective: ${what}. Filed under ${where}.${extraTxt} Remember to save your progress there.`;
 }
 window.addEventListener('message', (e) => {
   if (e.origin !== TV_ORIGIN || e.data?.app !== 'particle-detective' || e.data.kind !== 'acq') return;
@@ -146,9 +150,17 @@ function itemHead(it) {
   return 'TEM-view · ' + bits.filter(Boolean).join(' · ');
 }
 function cardsHtml(key) {
-  return nbOf(key).items.map((it) => `<div class="acq" data-id="${it.id}"><div class="ah"><span>${esc(itemHead(it))}</span><button class="link" data-del="${it.id}" title="Delete">Delete</button></div>
+  return nbOf(key).items.map((it) => `<div class="acq" data-id="${it.id}"><div class="ah"><span>${esc(itemHead(it))}</span><button class="link" data-del="${it.id}" title="Delete">Delete</button></div>${itemSummary(it)}
     <div class="thumbs">${it.panels.map((p, i) => `<button class="th ${p.spec ? 'spec' : ''}" data-open="${it.id}:${i}" title="${esc(p.label)}"><img src="${p.img}" alt="${esc(p.label)}"><span>${esc(p.label)}</span></button>`).join('')}</div></div>`).join('')
     || '<p class="hint">Nothing yet.</p>';
+}
+function itemSummary(it) {
+  const sp = it.panels.find((p) => p.spots), q = it.quant;
+  let t = '';
+  if (sp) t += `Diffraction spots: ${sp.spots.length ? spotGroups(sp.spots).map((x) => `${x.d.toFixed(2)} Å`).join(', ') : 'none found'}`;
+  if (q) t += `${t ? '<br>' : ''}EDS (${q.els.join(', ')}): ${q.res.filter((r) => r.chosen).map((r) => `${r.el} ${r.at.toFixed(1)} ± ${r.atErr.toFixed(1)} at.%`).join(', ')}`;
+  else if (it.panels.some((p) => p.raw)) t += `${t ? '<br>' : ''}EDS spectrum: open it to quantify.`;
+  return t ? `<p class="hint sum">${t}</p>` : '';
 }
 function notebookHtml(key) {
   const nb = nbOf(key), inbox = key === 'inbox';
@@ -156,13 +168,15 @@ function notebookHtml(key) {
     ${inbox ? '<p class="hint">Images taken with a field of view above 60 nm, or with no particle in the middle. Open one to move it to a particle.</p>'
       : `<textarea id="nbNote" rows="3" placeholder="Notes: what you saw, which mode, what you still want to check...">${esc(nb.note)}</textarea>`}
     <div id="nbList">${cardsHtml(key)}</div>
-    ${inbox ? '' : `<div class="row"><button id="nbAdd">Add an image file</button><input type="file" id="nbFile" accept="image/*" multiple hidden></div>
-    <p class="hint">To bring in what TEM-view shows, press <b>▶ Run</b> again in its Python window (after the script has loaded the letter). It is filed under the particle in the middle of the field of view. You can also drop image files here.</p>`}</section>`;
+    ${inbox ? '' : `<div class="row rec"><span>Record in TEM-view:</span><button data-task="tem">TEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button></div>
+    <div class="row"><button id="nbAdd">Add an image file</button><input type="file" id="nbFile" accept="image/*" multiple hidden></div>
+    <p class="hint">The record buttons give you a script that centres this particle in TEM-view, records and sends the result here. After any script has set up TEM-view, pressing <b>▶ Run</b> again also sends what TEM-view shows, filed under the particle in the middle of the field of view. You can also drop image files here.</p>`}</section>`;
 }
 function wireNotebook() {
   const box = $('#nb'); if (!box) return; const key = box.dataset.key;
   $('#nbNote')?.addEventListener('input', (e) => { nbOf(key).note = e.target.value; dirty = true; paint(); });
   $('#nbAdd')?.addEventListener('click', () => $('#nbFile').click());
+  $$('#nb [data-task]').forEach((b) => b.addEventListener('click', () => openTemview(+key, b.dataset.task)));
   $('#nbFile')?.addEventListener('change', (e) => { addFiles(key, [...e.target.files]); e.target.value = ''; });
   if (key !== 'inbox') {
     box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('drop'); });
@@ -194,10 +208,13 @@ let viewing = null;
 function openViewer(key, id, i) {
   const it = nbOf(key).items.find((x) => x.id === id); if (!it) return; const p = it.panels[i]; viewing = { key, id };
   $('#vwTitle').textContent = p.label;
-  $('#vwBody').innerHTML = `<div class="vwimg ${p.spec ? 'spec' : ''}"><img src="${p.img}" alt="${esc(p.label)}">${scaleBar(p)}</div>
+  const ov = p.spots ? `<svg class="spots" viewBox="0 0 ${p.w} ${p.h}">${p.spots.map((q) => [[q.x, q.y], q.pair].filter(Boolean).map(([x, y]) => `<circle cx="${x + 0.5}" cy="${y + 0.5}" r="${p.w / 40}"/><text x="${x + 0.5 + p.w / 30}" y="${y + 0.5 - p.w / 40}">${q.n}</text>`).join('')).join('')}</svg>` : '';
+  $('#vwBody').innerHTML = `<div class="vwimg ${p.spec ? 'spec' : ''}"><img src="${p.img}" alt="${esc(p.label)}">${scaleBar(p)}${ov}</div>
+    ${p.spots ? spotTable(p, it) : ''}${p.raw ? edsBox(it, p) : ''}
     <p class="hint">${esc(itemHead(it))}${it.from === 'TEM-view' ? ` · stage x = ${(+it.x_nm).toFixed(1)} nm, y = ${(+it.y_nm).toFixed(1)} nm (letter ${it.L})` : ''}${p.px_nm ? ` · ${p.w} × ${p.h} pixels of ${+(p.px_nm * 10).toFixed(3)} Å` : ''}</p>
     ${it.panels.length > 1 ? `<div class="thumbs">${it.panels.map((q, j) => `<button class="th ${q.spec ? 'spec' : ''} ${j === i ? 'on' : ''}" data-j="${j}"><img src="${q.img}" alt=""><span>${esc(q.label)}</span></button>`).join('')}</div>` : ''}`;
   $$('#vwBody [data-j]').forEach((b) => b.addEventListener('click', () => openViewer(key, id, +b.dataset.j)));
+  if (p.raw) wireEds(key, it, p);
   $('#vwDown').href = p.img; $('#vwDown').download = `particle-detective-${key}-${p.name}-${it.t.slice(0, 19).replace(/[:T]/g, '-')}.${p.img.startsWith('data:image/png') ? 'png' : 'jpg'}`;
   $('#vwMoveNo').value = ''; $('#viewModal').hidden = false;
 }
@@ -209,3 +226,41 @@ $('#vwMove').onclick = () => {
   from.items = from.items.filter((x) => x !== it); nbOf(n).items.push(it); dirty = true;
   $('#viewModal').hidden = true; paint(); refreshNotebook(); note(`Moved to the notebook of particle ${n}.`);
 };
+
+// --- diffraction table and EDS quantification in the large view
+function spotGroups(spots) { // spots with the same spacing (within 1.5 %) form one row
+  const g = [];
+  for (const q of spots) { const m = g.find((x) => Math.abs(x.d / q.d - 1) < 0.015); if (m) { m.n.push(q.n); m.ds.push(q.d); m.z = Math.max(m.z, q.z); } else g.push({ n: [q.n], ds: [q.d], d: q.d, z: q.z }); }
+  return g.map((x) => ({ ...x, d: x.ds.reduce((a, b) => a + b, 0) / x.ds.length }));
+}
+function spotTable(p, it) {
+  if (!p.spots.length) return '<p class="hint">No diffraction spots stand out from the background. The particle may not be close enough to a zone axis, or it is amorphous. Look for diffuse rings in the pattern.</p>';
+  return `<table class="mine"><tr><th>Spots</th><th>d (Å)</th><th>1/d (Å⁻¹)</th><th>Strongest signal (noise units)</th></tr>${spotGroups(p.spots).map((q) => `<tr><td>${q.n.join(', ')}</td><td><b>${q.d.toFixed(2)}</b></td><td>${(1 / q.d).toFixed(3)}</td><td>${q.z}</td></tr>`).join('')}</table>
+    <p class="hint">Spots are found automatically, measured from the centre of the pattern (${it.sa_nm ? `selected area ${(+it.sa_nm).toFixed(1)} nm` : 'selected area'}, ${+(p.kpp).toFixed(5)} Å⁻¹ per pixel). Compare the spacings with the reference table in Help; a single particle shows only the planes that happen to face the beam.</p>`;
+}
+const EDS_CHOICES = Object.keys(XRAY).filter((e) => !['Ne', 'Ar', 'Kr', 'Xe', 'Tc', 'Pm'].includes(e));
+function edsBox(it, p) {
+  const r = S.recs[+viewing.key], pre = it.quant?.els ?? (r?.el && passOf(+viewing.key).el ? r.el : []);
+  return `<div class="eds"><p class="q"><b>Quantify this spectrum.</b> Tick the elements you think the particle contains (the carbon film and the copper grid are always included). Particle Detective subtracts the background, fits every peak and converts the peak areas into atomic % with the k-factors of this microscope.</p>
+    <div class="elchips">${EDS_CHOICES.map((e) => `<label class="chip2 ${pre.includes(e) ? 'on' : ''}"><input type="checkbox" value="${e}" ${pre.includes(e) ? 'checked' : ''}>${e}</label>`).join('')}</div>
+    <div class="row"><button class="primary" id="edsGo">Quantify</button><span class="hint">Fit range 0.15–20 keV, detector resolution ${it.eds_fwhm ?? 128} eV at Mn Kα, ${it.kV ?? 200} kV.</span></div>
+    <div id="edsOut">${it.quant ? edsResult(it.quant) : ''}</div></div>`;
+}
+function edsResult(q) {
+  const ch = q.res.filter((r) => r.chosen), sup = q.res.filter((r) => !r.chosen);
+  return `<table class="mine"><tr><th>Element</th><th>Line</th><th>Net counts</th><th>k-factor (to Fe Kα)</th><th>Atomic %</th></tr>
+    ${ch.map((r) => `<tr><td>${r.el}</td><td>${r.line} (${r.keV} keV)</td><td>${r.net.toLocaleString()} ± ${r.err.toLocaleString()}</td><td>${r.k}</td><td><b>${r.at.toFixed(1)} ± ${r.atErr.toFixed(1)}</b></td></tr>`).join('')}
+    ${sup.map((r) => `<tr class="muted"><td>${r.el}</td><td>${r.line}</td><td>${r.net.toLocaleString()} ± ${r.err.toLocaleString()}</td><td colspan="2">${r.el === 'C' ? 'carbon support film' : r.el === 'Cu' ? 'copper grid (system peak)' : ''}, not counted</td></tr>`).join('')}</table>
+    <p class="hint">Goodness of fit χ²/ν = ${q.chi}${q.chi > 1.3 ? ': <b>the fit leaves peaks unexplained. Is an element missing?</b> Compare the measured spectrum (grey) with the fit (red).' : ' (about 1 means the chosen elements explain the spectrum).'} Errors are one standard deviation from counting statistics. Cliff–Lorimer: C<sub>A</sub>/C<sub>B</sub> = k<sub>AB</sub> I<sub>A</sub>/I<sub>B</sub>.</p>
+    <img class="fitimg" src="${q.plot}" alt="Measured spectrum and fit">`;
+}
+function wireEds(key, it, p) {
+  $$('#vwBody .chip2 input').forEach((c) => c.addEventListener('change', () => c.parentElement.classList.toggle('on', c.checked)));
+  $('#edsGo').onclick = () => {
+    const els = $$('#vwBody .chip2 input').filter((c) => c.checked).map((c) => c.value);
+    if (!els.length) { $('#edsOut').innerHTML = '<p class="hint">Tick at least one element.</p>'; return; }
+    const q = quantify(p.raw, els, { dE: p.dE, kV: it.kV ?? 200, fwhm: it.eds_fwhm ?? 128 });
+    it.quant = { els, chi: q.chi, res: q.res.map(({ c, cs, ...r }) => r), plot: drawFit(p.raw, q.fit, p.dE) };
+    dirty = true; $('#edsOut').innerHTML = edsResult(it.quant); refreshNotebook();
+  };
+}
