@@ -397,8 +397,8 @@ async function openTemview(noOrLetter) {
   if (!no) window.open(TEMVIEW, 'temview');
   $('#tvTitle').textContent = no ? `Show particle ${no} in TEM-view` : `Investigate the ${L} in TEM-view`;
   $('#tvSteps').innerHTML = (no
-    ? `<li>Go to your TEM-view tab. If it is closed, <a href="${TEMVIEW}" target="temview">open TEM-view</a> again.</li><li>Open the Python window (the <b>Python</b> button) if it is not open.</li>`
-    : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>.</li>')
+    ? `<li>Go to your TEM-view tab. If it is closed, <a href="${TEMVIEW}" target="temview">open TEM-view</a> again.</li><li>Open the Python window if it is not open: press the <b>Python</b> button shown in the picture below.</li>`
+    : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>. If you closed the Python window, press the <b>Python</b> button shown in the picture below.</li>')
     + `<li>Click into the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> (on a Mac <kbd>⌘</kbd>) to paste the script${copied ? ' (it is already copied)' : ' below (copy it first)'}.</li>
        <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>
        <li>${no ? 'The stage moves to the particle. ' : ''}Close the Python window and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>`;

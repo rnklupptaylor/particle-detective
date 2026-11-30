@@ -104,6 +104,9 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 430px;min-height:0}
 .dlg h3{margin:0 0 8px}
 .dlg textarea{width:100%;height:180px;font:12px/1.35 ui-monospace,Consolas,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px}
 .dlg ol li{margin:4px 0}
+.tvbar{margin:6px 0 10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.tvbar img{max-width:100%;height:auto;border-radius:6px;border:1px solid var(--line)}
+.tvbar figcaption{flex:1 1 220px;font-size:13px}
 table.mine{border-collapse:collapse;width:100%;font-size:13px}
 table.mine th,table.mine td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
 footer{font-size:12px;color:var(--muted);padding:6px 16px;border-top:1px solid var(--line);background:var(--panel)}
