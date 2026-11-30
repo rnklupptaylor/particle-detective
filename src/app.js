@@ -25,6 +25,10 @@ function ptPos(z) { // periodic-table grid position (row, column), f block in ro
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
 function fcanon(d) { const ks = Object.keys(d).sort(); const g = ks.reduce((a, k) => gcd(a, d[k]), 0) || 1; return ks.map((k) => `${k}:${d[k] / g}`).join(' '); }
 function fhtml(d) { return enOrder(Object.keys(d)).map((k) => `${k}${d[k] > 1 ? `<sub>${d[k]}</sub>` : ''}`).join(''); }
+// colours of the bulk materials (for solved particles)
+const BULK = { 'Au:1': '#d4a72c', 'Ag:1': '#c9ccd1', 'Pt:1': '#8f949a', 'Fe:1 Pt:1': '#64676c', 'Fe:3 O:4': '#262626', 'Ce:1 O:2': '#eee0a0',
+  'Cd:1 Se:1': '#5a1e16', 'S:1 Zn:1': '#f3f3ea', 'Br:3 Cs:1 Pb:1': '#f2a31b', 'O:2 Si:1': '#cfe2ea' };
+const OK_GREEN = '#1d9a46';
 const isAlloy = (d) => Object.keys(d).length >= 2 && Object.keys(d).every((k) => !NONMETAL.has(k));
 
 const MORPH = [
@@ -40,6 +44,16 @@ const MORPH = [
   { id: 'sac', name: 'Single atoms on a support particle', desc: 'Isolated atoms of one element sitting on a particle of another material.', roles: ['Support particle', 'Single atoms'], atomsRole: 1, icon: '<circle cx="23" cy="17" r="12" fill="#cfd6e0"/><circle cx="13" cy="9" r="2" fill="#333"/><circle cx="33" cy="11" r="2" fill="#333"/><circle cx="35" cy="22" r="2" fill="#333"/>' },
 ];
 const MO = Object.fromEntries(MORPH.map((m) => [m.id, m]));
+const SHAPED = { single: 'What shape is the particle?', coreshell: 'What shape is the core?' };
+const SHAPES = [
+  ['sphere', 'Spherical', 'round, or nearly round, without clear facets'],
+  ['faceted', 'Faceted, low aspect ratio', 'a polyhedron with flat facets, for example a cuboctahedron, octahedron or decahedron'],
+  ['cube', 'Cube', 'six square facets'],
+  ['plate', 'Plate or disc', 'flat: much wider than thick'],
+  ['rod', 'Rod or wire', 'elongated: much longer than wide'],
+  ['branched', 'Branched', 'arms grown from a centre, for example a tetrapod or star'],
+];
+const moCanon = (mo, shape) => (SHAPED[mo] ? `${mo}/${shape}` : mo);
 const STRUCT = [
   ['perfect', 'Perfect crystal', 'one continuous lattice without defects'],
   ['defective', 'Defective crystal', 'for example twin boundaries, stacking faults or strain'],
@@ -78,11 +92,20 @@ async function verify(no) { // recompute the stars from the stored answers (a pr
   const r = S.recs[no], h = P.get(no)?.h, p = { el: false, mo: false, fo: false, st: false };
   if (r && h) {
     if (r.el) p.el = (await H(no, 'el', canon('el', r.el))) === h.el;
-    if (p.el && r.mo) p.mo = (await H(no, 'mo', r.mo)) === h.mo;
+    if (p.el && r.mo) p.mo = (await H(no, 'mo', moCanon(r.mo, r.shape))) === h.mo;
     if (p.mo && r.fo) p.fo = (await H(no, 'fo', canon('fo', r.fo, r.mo))) === h.fo;
     if (p.fo && r.st) p.st = (await H(no, 'st', canon('st', { parts: r.fo, st: r.st }, r.mo))) === h.st;
   }
   pass.set(no, p);
+  if (p.st) await unlock(no);
+}
+async function unlock(no) {
+  const r = S.recs[no], part = P.get(no);
+  if (part.rd || !part.v) return;
+  const key = `${DATA.salt}|${no}|render|${canon('st', { parts: r.fo, st: r.st }, r.mo)}`;
+  const b = Uint8Array.from(atob(part.v), (c) => c.charCodeAt(0)), ks = [];
+  for (let i = 0; ks.length < b.length; i++) ks.push(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${key}|${i}`))));
+  try { part.rd = JSON.parse(new TextDecoder().decode(b.map((x, j) => x ^ ks[j])).trim()); } catch { part.rd = { t: 's' }; }
 }
 async function verifyAll() { pass.clear(); for (const no of P.keys()) await verify(no); }
 
@@ -102,9 +125,10 @@ function buildSilhouette() {
   for (const p of DATA.parts) {
     const c = p.p; let d = '';
     for (let i = 0; i < c.length; i += 2) { d += (i ? 'L' : 'M') + c[i] + ',' + c[i + 1]; x0 = Math.min(x0, c[i]); x1 = Math.max(x1, c[i]); y0 = Math.min(y0, c[i + 1]); y1 = Math.max(y1, c[i + 1]); }
+    p.d = d + 'Z';
     html += `<path class="pt" data-n="${p.n}" d="${d}Z"/>`;
   }
-  svg.innerHTML = `<g id="parts">${html}</g><g id="labels"></g>`;
+  svg.innerHTML = `<defs id="defs"></defs><g id="under"></g><g id="parts">${html}</g><g id="deco"></g><g id="labels"></g>`;
   for (const p of DATA.parts) { // label anchor: centroid of the outline
     const c = p.p; let sx = 0, sy = 0; for (let i = 0; i < c.length; i += 2) { sx += c[i]; sy += c[i + 1]; }
     p.cx = sx / (c.length / 2); p.cy = sy / (c.length / 2);
@@ -114,7 +138,26 @@ function buildSilhouette() {
 function setVB() { svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
 function paint() {
   const col = ['var(--p0)', 'var(--p1)', 'var(--p2)', 'var(--p3)', 'var(--p4)'];
-  for (const el of $$('path.pt', svg)) { const n = +el.dataset.n; el.style.fill = col[starsOf(n)]; el.classList.toggle('sel', sel.has(n)); }
+  let defs = '', under = '', deco = '';
+  for (const el of $$('path.pt', svg)) {
+    const n = +el.dataset.n, part = P.get(n), r = S.recs[n];
+    el.classList.toggle('sel', sel.has(n));
+    if (starsOf(n) < 4 || !part.rd) { el.style.fill = col[starsOf(n)]; continue; }
+    const c = (d) => BULK[fcanon(d)] ?? '#999', rd = part.rd, d = part.d;
+    let base = c(r.fo[0]), ring = 1.0;
+    defs += `<clipPath id="c${n}"><path d="${d}"/></clipPath>`;
+    if (rd.t === 'cs' && rd.o) { ring = 2 * rd.o + 1.0; under += `<path d="${d}" fill="none" stroke="${c(r.fo[1])}" stroke-width="${2 * rd.o}" stroke-linejoin="round"/>`; }
+    if (rd.t === 'cs' && rd.i) deco += `<path d="${d}" fill="none" stroke="${c(r.fo[1])}" stroke-width="${2 * rd.i}" clip-path="url(#c${n})" pointer-events="none"/>`;
+    if (rd.t === 'd') { // the metal lobe, projected from its own atoms, on the Fe3O4 lobe
+      base = BULK['Fe:3 O:4'];
+      let md = ''; for (let i = 0; i < rd.p.length; i += 2) md += (i ? 'L' : 'M') + rd.p[i] + ',' + rd.p[i + 1];
+      deco += `<path d="${md}Z" fill="${BULK[rd.m]}" clip-path="url(#c${n})" pointer-events="none"/>`;
+    }
+    if (rd.t === 'a') deco += rd.p.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="0.22" fill="#2b2b2b" pointer-events="none"/>`).join('');
+    under = `<path d="${d}" fill="none" stroke="${OK_GREEN}" stroke-width="${ring}" stroke-linejoin="round"/>` + under;
+    el.style.fill = base;
+  }
+  $('#defs').innerHTML = defs; $('#under').innerHTML = under; $('#deco').innerHTML = deco;
   const showF = $('#showLabels').checked, showN = $('#showNums').checked; let t = '';
   for (const p of DATA.parts) {
     const r = S.recs[p.n];
@@ -207,7 +250,7 @@ function renderPanel() {
 function doneText(no, s) {
   const r = S.recs[no];
   if (s === 'el') return `<span class="answer">${enOrder(r.el).join(', ')}</span>`;
-  if (s === 'mo') return `<span class="answer">${MO[r.mo].name}</span>`;
+  if (s === 'mo') return `<span class="answer">${MO[r.mo].name}${SHAPED[r.mo] ? `, ${SHAPES.find((x) => x[0] === r.shape)[1].toLowerCase()}${r.mo === 'coreshell' ? ' core' : ''}` : ''}</span>`;
   const m = MO[r.mo];
   if (s === 'fo') return r.fo.map((d, i) => `${m.roles[i]}: <span class="answer">${fhtml(d)}</span>`).join('<br>');
   return r.fo.map((d, i) => `${m.roles[i]} (${fhtml(d)}): <span class="answer">${structName(r.st[i])}</span>`).join('<br>');
@@ -229,16 +272,17 @@ function editor(s, T, nos) {
       <p class="hint">Use EDS (or EELS) in TEM-view: spectra or element maps of the particle. The carbon support film and the copper grid give signals too, and they are not part of the particle.</p>`;
   } else if (s === 'mo') {
     h += `<p class="q"><b>How are the materials arranged in the particle?</b></p><div class="morph">${MORPH.map((m) => `<label><input type="radio" name="mo" value="${m.id}" ${draft.mo === m.id ? 'checked' : ''}><svg viewBox="0 0 46 34">${m.icon}</svg><div><b>${m.name}</b><span>${m.desc}</span></div></label>`).join('')}</div>
+      <div id="shapebox"></div>
       <p class="hint">Compare where each element sits in the element maps. In HAADF (Z-contrast) images, heavier elements look brighter.</p>`;
   } else if (s === 'fo') {
     if (!sameKey(T, (n) => S.recs[n].mo) || !sameKey(T, (n) => canon('el', S.recs[n].el))) return h + '<div class="msg info">These particles have different elements or morphologies. Select particles of one kind to continue.</div>';
     const r = S.recs[T[0]], m = MO[r.mo], els = enOrder(r.el);
     if (draft.fo.length !== m.roles.length) draft.fo = m.roles.map(() => ({}));
-    h += `<p class="q"><b>What is the chemical formula of ${m.roles.length > 1 ? 'each part' : 'the particle'}?</b> ${m.roles.length > 1 ? 'Click the elements that belong to each part, then' : 'Click the elements, then'} fill in the subscripts (an empty box means 1).</p>`;
+    h += `<p class="q"><b>What is the chemical formula of ${m.roles.length > 1 ? 'each part' : 'the particle'}?</b> ${m.roles.length > 1 ? 'Click the elements that belong to each part, then' : 'Click the elements, then'} fill in the subscripts (an empty box means 1; a part made of one element needs none).</p>`;
     m.roles.forEach((role, i) => {
       const d = draft.fo[i];
       h += `<div class="role"><h4>${role}</h4><div class="chips">${els.map((e) => `<span class="chip ${e in d ? 'on' : ''}" data-r="${i}" data-e="${e}">${e}</span>`).join('')}</div>
-        <div class="formula">${enOrder(Object.keys(d)).map((e) => `${e}<input type="number" min="1" max="99" data-r="${i}" data-e="${e}" value="${d[e] > 1 ? d[e] : ''}" aria-label="subscript of ${e}">`).join('') || '<span class="hint">no elements chosen</span>'}</div></div>`;
+        <div class="formula">${Object.keys(d).length === 1 ? Object.keys(d)[0] : enOrder(Object.keys(d)).map((e) => `${e}<input type="number" min="1" max="99" data-r="${i}" data-e="${e}" value="${d[e] > 1 ? d[e] : ''}" aria-label="subscript of ${e}">`).join('')}${Object.keys(d).length ? '' : '<span class="hint">no elements chosen</span>'}</div></div>`;
     });
     h += '<p class="hint">The ratio of the elements comes from EDS quantification. Lattice spacings from diffraction or high-resolution images tell you which compound it is.</p>';
   } else if (s === 'st') {
@@ -272,8 +316,12 @@ function wire(step, T) {
     $('#elsel').textContent = enOrder(draft.el).join(', ') || '–';
   }));
   $('#elclear')?.addEventListener('click', () => { draft.el.clear(); renderPanel(); });
-  $$('input[name=mo]').forEach((r) => r.addEventListener('change', () => { draft.mo = r.value; }));
-  $$('.chip').forEach((c) => c.addEventListener('click', () => { const d = draft.fo[+c.dataset.r], e = c.dataset.e; if (e in d) delete d[e]; else d[e] = 1; renderPanel(); }));
+  const shapeBox = () => { const b = $('#shapebox'); if (!b) return; const q = SHAPED[draft.mo];
+    b.innerHTML = q ? `<p class="q" style="margin-top:10px"><b>${q}</b></p><div class="radios">${SHAPES.map(([v, t, x]) => `<label><input type="radio" name="shape" value="${v}" ${draft.shape === v ? 'checked' : ''}><span><b>${t}</b>: ${x}</span></label>`).join('')}</div>` : '';
+    $$('input[name=shape]').forEach((r) => r.addEventListener('change', () => { draft.shape = r.value; })); };
+  shapeBox();
+  $$('input[name=mo]').forEach((r) => r.addEventListener('change', () => { draft.mo = r.value; shapeBox(); }));
+  $$('.chip').forEach((c) => c.addEventListener('click', () => { const d = draft.fo[+c.dataset.r], e = c.dataset.e; if (e in d) delete d[e]; else d[e] = 1; if (Object.keys(d).length === 1) d[Object.keys(d)[0]] = 1; renderPanel(); }));
   $$('.formula input').forEach((inp) => inp.addEventListener('input', () => { const v = parseInt(inp.value, 10); draft.fo[+inp.dataset.r][inp.dataset.e] = v > 0 ? v : 1; }));
   $$('.radios input').forEach((r) => r.addEventListener('change', () => { const m = /^(st|ord)(\d+)$/.exec(r.name); (m[1] === 'st' ? draft.st : draft.ord)[+m[2]] = r.value; }));
   $('#check')?.addEventListener('click', () => check(step, T));
@@ -282,7 +330,7 @@ function wire(step, T) {
 async function check(step, T) {
   let ans, err = '';
   if (step === 'el') { ans = [...draft.el]; if (!ans.length) err = 'Choose at least one element.'; }
-  if (step === 'mo') { ans = draft.mo; if (!ans) err = 'Choose one of the arrangements.'; }
+  if (step === 'mo') { ans = draft.mo; if (!ans) err = 'Choose one of the arrangements.'; else if (SHAPED[ans] && !draft.shape) err = 'Choose the shape too.'; }
   if (step === 'fo') { ans = draft.fo.map((d) => ({ ...d })); if (ans.some((d) => !Object.keys(d).length)) err = 'Every part needs at least one element.'; }
   if (step === 'st') {
     const r = S.recs[T[0]], m = MO[r.mo];
@@ -293,8 +341,8 @@ async function check(step, T) {
   const ok = [], bad = [];
   for (const n of T) {
     const r = rec(n); r.att[step]++;
-    const c = step === 'st' ? canon('st', { parts: r.fo, st: ans }, r.mo) : canon(step, ans, r.mo);
-    if ((await H(n, step, c)) === P.get(n).h[step]) { r[step] = step === 'el' ? [...ans] : structuredClone(ans); ok.push(n); } else bad.push(n);
+    const c = step === 'st' ? canon('st', { parts: r.fo, st: ans }, r.mo) : step === 'mo' ? moCanon(ans, draft.shape) : canon(step, ans, r.mo);
+    if ((await H(n, step, c)) === P.get(n).h[step]) { r[step] = step === 'el' ? [...ans] : structuredClone(ans); if (step === 'mo') r.shape = SHAPED[ans] ? draft.shape : undefined; ok.push(n); } else bad.push(n);
     await verify(n);
   }
   dirty = true;
@@ -334,6 +382,7 @@ if str(getattr(js, "fauLetter", "")) != LETTER:
     })()""")
     js.fauLetter = LETTER
     print(info)
+tem.set(mode="tem", realistic=True)  # conventional TEM (bright field), physically realistic: shot noise and real detectors
 if GOTO_NM:
     here = tem.move(0, 0)["stage_um"]
     tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
