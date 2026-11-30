@@ -1,0 +1,9 @@
+{
+  "name": "particle-detective",
+  "version": "0.1.0",
+  "description": "Particle Detective: identify the particles of the FAU logo specimen with the TEM-view microscope simulator.",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": { "build": "node tools/build.cjs" }
+}

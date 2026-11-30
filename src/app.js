@@ -1,0 +1,413 @@
+/* Particle Detective: identify the particles of the FAU logo specimen with TEM-view.
+   The answers are stored only as salted SHA-256 hashes (one per particle and step). */
+'use strict';
+const DATA = window.SPECIMEN;
+const APP = { name: 'Particle Detective', version: '0.1', key: 'fau-particle-detective' };
+const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
+const XYZ_MB = { F: 22, A: 16, U: 15 };
+const STEPS = ['el', 'mo', 'fo', 'st'];
+const STEP_NAMES = { el: 'Elements', mo: 'Morphology', fo: 'Formula', st: 'Crystal structure' };
+
+// ------------------------------------------------------------------ chemistry tables
+const SYM = 'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');
+const NONMETAL = new Set('H He B C N O F Ne Si P S Cl Ar Ge As Se Br Kr Sb Te I Xe At Rn'.split(' '));
+const EN = { H: 2.2, Li: .98, Na: .93, K: .82, Rb: .82, Cs: .79, Mg: 1.31, Ca: 1, Sr: .95, Ba: .89, Ce: 1.12, La: 1.1, Ti: 1.54, Zr: 1.33, Mn: 1.55, Fe: 1.83, Co: 1.88, Ni: 1.91, Cu: 1.9, Zn: 1.65, Cd: 1.69, Ag: 1.93, Au: 2.54, Pt: 2.28, Pd: 2.2, Pb: 1.87, Sn: 1.96, Al: 1.61, Ga: 1.81, In: 1.78, Si: 1.9, Ge: 2.01, B: 2.04, C: 2.55, N: 3.04, P: 2.19, As: 2.18, O: 3.44, S: 2.58, Se: 2.55, Te: 2.1, F: 3.98, Cl: 3.16, Br: 2.96, I: 2.66 };
+const enOrder = (els) => [...els].sort((a, b) => (EN[a] ?? 1.5) - (EN[b] ?? 1.5) || SYM.indexOf(a) - SYM.indexOf(b));
+function ptPos(z) { // periodic-table grid position (row, column), f block in rows 9 and 10
+  if (z === 1) return [1, 1]; if (z === 2) return [1, 18];
+  if (z <= 18) { const r = z <= 10 ? 2 : 3, k = z - (r === 2 ? 2 : 10); return [r, k <= 2 ? k : k + 10]; }
+  if (z <= 54) { const r = z <= 36 ? 4 : 5; return [r, z - (r === 4 ? 18 : 36)]; }
+  const r = z <= 86 ? 6 : 7, b = r === 6 ? 54 : 86, k = z - b;
+  if (k <= 2) return [r, k];
+  if (k <= 17) return [r + 3, k];           // La..Lu, Ac..Lr: f-block rows, columns 3..17
+  return [r, k - 14];                        // Hf.. / Rf..: columns 4..18
+}
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+function fcanon(d) { const ks = Object.keys(d).sort(); const g = ks.reduce((a, k) => gcd(a, d[k]), 0) || 1; return ks.map((k) => `${k}:${d[k] / g}`).join(' '); }
+function fhtml(d) { return enOrder(Object.keys(d)).map((k) => `${k}${d[k] > 1 ? `<sub>${d[k]}</sub>` : ''}`).join(''); }
+const isAlloy = (d) => Object.keys(d).length >= 2 && Object.keys(d).every((k) => !NONMETAL.has(k));
+
+const MORPH = [
+  { id: 'single', name: 'Single phase', desc: 'One material throughout (alloys count as one material).', roles: ['Particle'], icon: '<circle cx="23" cy="17" r="12" fill="#888"/>' },
+  { id: 'coreshell', name: 'Core-shell', desc: 'A core completely covered by a shell of a different material.', roles: ['Core', 'Shell'], icon: '<circle cx="23" cy="17" r="14" fill="#cfd6e0"/><circle cx="23" cy="17" r="8" fill="#888"/>' },
+  { id: 'yolkshell', name: 'Yolk-shell', desc: 'A core that sits loose inside a hollow shell.', roles: ['Yolk (core)', 'Shell'], icon: '<circle cx="23" cy="17" r="14" fill="#cfd6e0"/><circle cx="23" cy="17" r="11" fill="#fff"/><circle cx="20" cy="21" r="6" fill="#888"/>' },
+  { id: 'multicore', name: 'Multicore', desc: 'Several cores inside one shell.', roles: ['Cores', 'Shell'], icon: '<circle cx="23" cy="17" r="14" fill="#cfd6e0"/><circle cx="18" cy="13" r="4" fill="#888"/><circle cx="28" cy="15" r="4" fill="#888"/><circle cx="22" cy="23" r="4" fill="#888"/>' },
+  { id: 'hollow', name: 'Hollow shell (nanocage)', desc: 'A shell with nothing inside.', roles: ['Shell'], icon: '<circle cx="23" cy="17" r="14" fill="#888"/><circle cx="23" cy="17" r="9" fill="#fff"/>' },
+  { id: 'janus', name: 'Janus particle', desc: 'One sphere made of two halves of different materials.', roles: ['One half', 'Other half'], unordered: true, icon: '<path d="M23 3a14 14 0 0 0 0 28z" fill="#888"/><path d="M23 3a14 14 0 0 1 0 28z" fill="#cfd6e0"/>' },
+  { id: 'dumbbell', name: 'Heterodimer: dumbbell', desc: 'Two lobes of similar size, of different materials, fused together.', roles: ['One lobe', 'Other lobe'], unordered: true, icon: '<circle cx="15" cy="17" r="9" fill="#888"/><circle cx="31" cy="17" r="9" fill="#cfd6e0"/>' },
+  { id: 'snowman', name: 'Heterodimer: snowman', desc: 'A small head of one material fused onto a larger body of another.', roles: ['Head (smaller lobe)', 'Body (larger lobe)'], icon: '<circle cx="33" cy="17" r="6" fill="#888"/><circle cx="18" cy="17" r="11" fill="#cfd6e0"/>' },
+  { id: 'patchy', name: 'Patchy particle', desc: 'Separate islands of one material on a core of another.', roles: ['Core', 'Patches'], icon: '<circle cx="23" cy="17" r="12" fill="#cfd6e0"/><circle cx="14" cy="9" r="4" fill="#888"/><circle cx="34" cy="14" r="4" fill="#888"/><circle cx="20" cy="29" r="4" fill="#888"/>' },
+  { id: 'sac', name: 'Single atoms on a support particle', desc: 'Isolated atoms of one element sitting on a particle of another material.', roles: ['Support particle', 'Single atoms'], atomsRole: 1, icon: '<circle cx="23" cy="17" r="12" fill="#cfd6e0"/><circle cx="13" cy="9" r="2" fill="#333"/><circle cx="33" cy="11" r="2" fill="#333"/><circle cx="35" cy="22" r="2" fill="#333"/>' },
+];
+const MO = Object.fromEntries(MORPH.map((m) => [m.id, m]));
+const STRUCT = [
+  ['perfect', 'Perfect crystal', 'one continuous lattice without defects'],
+  ['defective', 'Defective crystal', 'for example twin boundaries, stacking faults or strain'],
+  ['amorphous', 'Amorphous', 'no lattice'],
+];
+const ORDER = [['random', 'Random alloy', 'the two metals share the lattice sites at random'], ['ordered', 'Ordered alloy', 'the two metals sit on their own sites (a superlattice)']];
+
+// ------------------------------------------------------------------ hashing
+const hexCache = new Map();
+async function H(no, step, c) {
+  const k = `${no}|${step}|${c}`; if (hexCache.has(k)) return hexCache.get(k);
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${DATA.salt}|${no}|${step}|${c}`));
+  const h = [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('').slice(0, 20);
+  hexCache.set(k, h); return h;
+}
+function canon(step, a, mo) {
+  if (step === 'el') return [...a].sort().join(',');
+  if (step === 'mo') return a;
+  const un = MO[mo]?.unordered;
+  if (step === 'fo') { const p = a.map(fcanon); return (un ? p.sort() : p).join('|'); }
+  if (step === 'st') { const p = a.parts.map((d, i) => `${fcanon(d)}=${a.st[i]}`); return (un ? p.sort() : p).join('|'); }
+}
+
+// ------------------------------------------------------------------ state
+const P = new Map(DATA.parts.map((p) => [p.n, p]));
+let S = fresh();
+const pass = new Map(); // no -> {el,mo,fo,st}
+let sel = new Set(), draft = null, flash = null, dirty = false;
+function fresh() { return { app: APP.key, version: APP.version, name: '', started: new Date().toISOString(), recs: {} }; }
+const rec = (no) => (S.recs[no] ??= { att: { el: 0, mo: 0, fo: 0, st: 0 } });
+const passOf = (no) => pass.get(no) ?? { el: false, mo: false, fo: false, st: false };
+const nextStep = (no) => { const p = passOf(no); return STEPS.find((s) => !p[s]) ?? 'done'; };
+const starsOf = (no) => STEPS.filter((s) => passOf(no)[s]).length;
+
+async function verify(no) { // recompute the stars from the stored answers (a progress file cannot carry stars on its own)
+  const r = S.recs[no], h = P.get(no)?.h, p = { el: false, mo: false, fo: false, st: false };
+  if (r && h) {
+    if (r.el) p.el = (await H(no, 'el', canon('el', r.el))) === h.el;
+    if (p.el && r.mo) p.mo = (await H(no, 'mo', r.mo)) === h.mo;
+    if (p.mo && r.fo) p.fo = (await H(no, 'fo', canon('fo', r.fo, r.mo))) === h.fo;
+    if (p.fo && r.st) p.st = (await H(no, 'st', canon('st', { parts: r.fo, st: r.st }, r.mo))) === h.st;
+  }
+  pass.set(no, p);
+}
+async function verifyAll() { pass.clear(); for (const no of P.keys()) await verify(no); }
+
+// ------------------------------------------------------------------ DOM helpers
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (t) => String(t).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
+const starStr = (n) => `<span class="stars">${'★'.repeat(n)}<span class="off">${'★'.repeat(4 - n)}</span></span>`;
+const multiOn = () => $('#multi').checked;
+const listNos = (a) => { const s = [...a].sort((x, y) => x - y); return s.length > 12 ? s.slice(0, 12).join(', ') + ` and ${s.length - 12} more` : s.join(', '); };
+
+// ------------------------------------------------------------------ silhouette
+const svg = $('#sil');
+let vb0, vb;
+function buildSilhouette() {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, html = '';
+  for (const p of DATA.parts) {
+    const c = p.p; let d = '';
+    for (let i = 0; i < c.length; i += 2) { d += (i ? 'L' : 'M') + c[i] + ',' + c[i + 1]; x0 = Math.min(x0, c[i]); x1 = Math.max(x1, c[i]); y0 = Math.min(y0, c[i + 1]); y1 = Math.max(y1, c[i + 1]); }
+    html += `<path class="pt" data-n="${p.n}" d="${d}Z"/>`;
+  }
+  svg.innerHTML = `<g id="parts">${html}</g><g id="labels"></g>`;
+  for (const p of DATA.parts) { // label anchor: centroid of the outline
+    const c = p.p; let sx = 0, sy = 0; for (let i = 0; i < c.length; i += 2) { sx += c[i]; sy += c[i + 1]; }
+    p.cx = sx / (c.length / 2); p.cy = sy / (c.length / 2);
+  }
+  const m = 6; vb0 = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m }; vb = { ...vb0 }; setVB();
+}
+function setVB() { svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+function paint() {
+  const col = ['var(--p0)', 'var(--p1)', 'var(--p2)', 'var(--p3)', 'var(--p4)'];
+  for (const el of $$('path.pt', svg)) { const n = +el.dataset.n; el.style.fill = col[starsOf(n)]; el.classList.toggle('sel', sel.has(n)); }
+  const showF = $('#showLabels').checked, showN = $('#showNums').checked; let t = '';
+  for (const p of DATA.parts) {
+    const r = S.recs[p.n];
+    if (showF && passOf(p.n).fo && r?.fo) t += `<text class="lab" x="${p.cx}" y="${p.cy}">${esc(labelOf(r))}</text>`;
+    else if (showN) t += `<text class="lnum" x="${p.cx}" y="${p.cy}">${p.n}</text>`;
+  }
+  $('#labels').innerHTML = t;
+  const tot = [...P.keys()].reduce((a, n) => a + starsOf(n), 0), done = [...P.keys()].filter((n) => starsOf(n) === 4).length;
+  $('#score').innerHTML = `<span>Stars <b>${tot}</b> / ${P.size * 4}</span><span>Particles solved <b>${done}</b> / ${P.size}</span>`;
+}
+function labelOf(r) {
+  const f = (d) => enOrder(Object.keys(d)).map((k) => k + (d[k] > 1 ? toSub(d[k]) : '')).join('');
+  const parts = r.fo.map(f);
+  if (r.mo === 'coreshell' || r.mo === 'yolkshell' || r.mo === 'multicore') return parts.join('@');
+  if (r.mo === 'sac') return `${parts[1]}₁/${parts[0]}`;
+  return parts.join('–');
+}
+const toSub = (n) => String(n).replace(/\d/g, (d) => '₀₁₂₃₄₅₆₇₈₉'[d]);
+
+// pan, zoom, click
+let drag = null;
+const tip = $('#tip');
+function svgPoint(e) { const r = svg.getBoundingClientRect(); const s = Math.max(vb.w / r.width, vb.h / r.height); const ox = (r.width * s - vb.w) / 2, oy = (r.height * s - vb.h) / 2; return { x: vb.x - ox + (e.clientX - r.left) * s, y: vb.y - oy + (e.clientY - r.top) * s, s }; }
+function zoom(f, cx, cy) {
+  const nw = Math.min(vb0.w * 1.2, Math.max(15, vb.w * f)), k = nw / vb.w;
+  cx ??= vb.x + vb.w / 2; cy ??= vb.y + vb.h / 2;
+  vb = { x: cx - (cx - vb.x) * k, y: cy - (cy - vb.y) * k, w: vb.w * k, h: vb.h * k }; setVB();
+}
+svg.addEventListener('wheel', (e) => { e.preventDefault(); const p = svgPoint(e); zoom(e.deltaY > 0 ? 1.2 : 1 / 1.2, p.x, p.y); }, { passive: false });
+svg.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, moved: false, id: e.pointerId }; });
+svg.addEventListener('pointermove', (e) => {
+  const t = e.target.closest?.('path.pt');
+  if (t && !drag?.moved) { const n = +t.dataset.n, r = $('.silwrap').getBoundingClientRect(); tip.style.display = 'block'; tip.innerHTML = `Particle ${n} · letter ${P.get(n).L} · ${starStr(starsOf(n))}`; tip.style.left = `${e.clientX - r.left + 12}px`; tip.style.top = `${e.clientY - r.top + 12}px`; }
+  else tip.style.display = 'none';
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) > 5) { drag.moved = true; svg.setPointerCapture(drag.id); }
+  if (drag.moved) { const s = svgPoint(e).s; vb = { ...drag.vb, x: drag.vb.x - dx * s, y: drag.vb.y - dy * s }; setVB(); }
+});
+svg.addEventListener('pointerup', (e) => {
+  const d = drag; drag = null; if (!d || d.moved) return;
+  const t = e.target.closest?.('path.pt');
+  const add = e.ctrlKey || e.metaKey || e.shiftKey || multiOn();
+  if (!t) { if (!add) select(new Set()); return; }
+  const n = +t.dataset.n, s = add ? new Set(sel) : new Set();
+  if (add && s.has(n)) s.delete(n); else s.add(n);
+  select(s);
+});
+svg.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
+$('#zin').onclick = () => zoom(1 / 1.5); $('#zout').onclick = () => zoom(1.5); $('#zreset').onclick = () => { vb = { ...vb0 }; setVB(); };
+
+function select(s) { sel = s; draft = null; flash = null; paint(); renderPanel(); }
+
+// ------------------------------------------------------------------ side panel
+function renderPanel() {
+  const side = $('#panel');
+  if (!sel.size) {
+    side.innerHTML = `<h2>Choose a particle</h2>
+      <div class="empty"><p>Every particle in the FAU logo specimen looks the same here. Your job is to find out what each one really is, using the microscope.</p>
+      <ol><li>Open a letter in TEM-view with <b>Investigate the F, A or U</b> above the specimen.</li>
+      <li>Click a particle here. Hold <kbd>Ctrl</kbd> (or <kbd>⌘</kbd>) to pick several that you think are the same.</li>
+      <li>Answer four questions. Each correct answer gives the particle a star.</li>
+      <li>Save your progress before you close the page.</li></ol>
+      <p>Drag to move the specimen, and use the mouse wheel or the + and − buttons to zoom.</p></div>`;
+    return;
+  }
+  const nos = [...sel].sort((a, b) => a - b), one = nos.length === 1;
+  const minIdx = Math.min(...nos.map((n) => STEPS.indexOf(nextStep(n)) < 0 ? 4 : STEPS.indexOf(nextStep(n))));
+  const step = STEPS[minIdx] ?? 'done';
+  const T = nos.filter((n) => nextStep(n) === step);
+  draft ??= { step, el: new Set(), mo: '', fo: [], st: [], ord: [] };
+  if (draft.step !== step) draft = { step, el: new Set(), mo: '', fo: [], st: [], ord: [] };
+  let h = one
+    ? `<h2>Particle ${nos[0]} <small class="sub">· letter ${P.get(nos[0]).L}</small> ${starStr(starsOf(nos[0]))}</h2>
+       <p class="sub">Stage position in TEM-view (letter ${P.get(nos[0]).L}): x = ${P.get(nos[0]).s[0].toFixed(1)} nm, y = ${P.get(nos[0]).s[1].toFixed(1)} nm
+       <br><button class="link" id="goto">Show this particle in TEM-view</button></p>`
+    : `<h2>${nos.length} particles selected</h2><p class="sub">${listNos(nos)}. Your answer is checked for each particle separately.</p>`;
+  STEPS.forEach((s, i) => {
+    const doneAll = nos.every((n) => passOf(n)[s]), cur = s === step, locked = i > minIdx;
+    h += `<section class="step ${doneAll ? 'done' : ''} ${locked ? 'locked' : ''}"><div class="sh"><span class="num">${doneAll ? '★' : i + 1}</span>${STEP_NAMES[s]}</div>`;
+    if (doneAll) h += `<div class="sb">${one ? doneText(nos[0], s) : 'Done for all selected particles.'}</div>`;
+    else if (cur) h += `<div class="sb">${editor(s, T, nos)}</div>`;
+    h += '</section>';
+  });
+  if (step === 'done' && flash) { h += flash.html; flash = null; }
+  if (step === 'done') h += `<div class="msg ok">${one ? 'This particle is solved: four stars.' : 'All selected particles are solved.'}</div>`;
+  side.innerHTML = h;
+  wire(step, T);
+}
+function doneText(no, s) {
+  const r = S.recs[no];
+  if (s === 'el') return `<span class="answer">${enOrder(r.el).join(', ')}</span>`;
+  if (s === 'mo') return `<span class="answer">${MO[r.mo].name}</span>`;
+  const m = MO[r.mo];
+  if (s === 'fo') return r.fo.map((d, i) => `${m.roles[i]}: <span class="answer">${fhtml(d)}</span>`).join('<br>');
+  return r.fo.map((d, i) => `${m.roles[i]} (${fhtml(d)}): <span class="answer">${structName(r.st[i])}</span>`).join('<br>');
+}
+function structName(v) {
+  if (v === 'atoms') return 'single atoms';
+  const [a, b] = v.split('/');
+  return STRUCT.find((x) => x[0] === a)[1] + (b ? `, ${ORDER.find((x) => x[0] === b)[1].toLowerCase()}` : '');
+}
+function sameKey(T, f) { return new Set(T.map(f)).size === 1; }
+function editor(s, T, nos) {
+  let h = '';
+  const ahead = nos.length - T.length;
+  if (ahead) h += `<div class="msg info">${ahead} of the selected particles already have this step. The check applies to ${listNos(T)}.</div>`;
+  if (s === 'el') {
+    h += `<p class="q"><b>Which elements does the particle contain?</b> Click an element; hold <kbd>Ctrl</kbd> (or <kbd>⌘</kbd>) to add more.</p>
+      <div class="pt-table" id="ptable">${ptable()}</div>
+      <div class="row"><span>Selected:</span><span class="selected-els" id="elsel">${enOrder(draft.el).join(', ') || '–'}</span><span class="sp"></span><button id="elclear">Clear</button></div>
+      <p class="hint">Use EDS (or EELS) in TEM-view: spectra or element maps of the particle. The carbon support film and the copper grid give signals too, and they are not part of the particle.</p>`;
+  } else if (s === 'mo') {
+    h += `<p class="q"><b>How are the materials arranged in the particle?</b></p><div class="morph">${MORPH.map((m) => `<label><input type="radio" name="mo" value="${m.id}" ${draft.mo === m.id ? 'checked' : ''}><svg viewBox="0 0 46 34">${m.icon}</svg><div><b>${m.name}</b><span>${m.desc}</span></div></label>`).join('')}</div>
+      <p class="hint">Compare where each element sits in the element maps. In HAADF (Z-contrast) images, heavier elements look brighter.</p>`;
+  } else if (s === 'fo') {
+    if (!sameKey(T, (n) => S.recs[n].mo) || !sameKey(T, (n) => canon('el', S.recs[n].el))) return h + '<div class="msg info">These particles have different elements or morphologies. Select particles of one kind to continue.</div>';
+    const r = S.recs[T[0]], m = MO[r.mo], els = enOrder(r.el);
+    if (draft.fo.length !== m.roles.length) draft.fo = m.roles.map(() => ({}));
+    h += `<p class="q"><b>What is the chemical formula of ${m.roles.length > 1 ? 'each part' : 'the particle'}?</b> ${m.roles.length > 1 ? 'Click the elements that belong to each part, then' : 'Click the elements, then'} fill in the subscripts (an empty box means 1).</p>`;
+    m.roles.forEach((role, i) => {
+      const d = draft.fo[i];
+      h += `<div class="role"><h4>${role}</h4><div class="chips">${els.map((e) => `<span class="chip ${e in d ? 'on' : ''}" data-r="${i}" data-e="${e}">${e}</span>`).join('')}</div>
+        <div class="formula">${enOrder(Object.keys(d)).map((e) => `${e}<input type="number" min="1" max="99" data-r="${i}" data-e="${e}" value="${d[e] > 1 ? d[e] : ''}" aria-label="subscript of ${e}">`).join('') || '<span class="hint">no elements chosen</span>'}</div></div>`;
+    });
+    h += '<p class="hint">The ratio of the elements comes from EDS quantification. Lattice spacings from diffraction or high-resolution images tell you which compound it is.</p>';
+  } else if (s === 'st') {
+    if (!sameKey(T, (n) => S.recs[n].mo) || !sameKey(T, (n) => canon('fo', S.recs[n].fo, S.recs[n].mo))) return h + '<div class="msg info">These particles have different formulas or morphologies. Select particles of one kind to continue.</div>';
+    const r = S.recs[T[0]], m = MO[r.mo];
+    h += `<p class="q"><b>Is ${m.roles.length > 1 ? 'each part' : 'the particle'} a perfect crystal, a crystal with defects, or amorphous?</b></p>`;
+    r.fo.forEach((d, i) => {
+      if (m.atomsRole === i) { h += `<div class="role"><h4>${m.roles[i]} (${fhtml(d)})</h4><span class="hint">Single atoms have no crystal structure to judge.</span></div>`; return; }
+      h += `<div class="role"><h4>${m.roles[i]} (${fhtml(d)})</h4><div class="radios">${STRUCT.map(([v, t, x]) => `<label><input type="radio" name="st${i}" value="${v}" ${draft.st[i] === v ? 'checked' : ''}><span><b>${t}</b>: ${x}</span></label>`).join('')}</div>`;
+      if (isAlloy(d)) h += `<p class="q" style="margin-top:8px">How are the two metals arranged?</p><div class="radios">${ORDER.map(([v, t, x]) => `<label><input type="radio" name="ord${i}" value="${v}" ${draft.ord[i] === v ? 'checked' : ''}><span><b>${t}</b>: ${x}</span></label>`).join('')}</div>`;
+      h += '</div>';
+    });
+    h += '<p class="hint">Look at high-resolution TEM or HAADF images with the particle along a zone axis (tilt the stage), and at diffraction patterns. Amorphous material shows no lattice fringes and only diffuse rings.</p>';
+  }
+  h += `<div class="row"><button class="primary" id="check">Check</button><span class="hint">Attempts: ${T.map((n) => rec(n).att[s]).reduce((a, b) => a + b, 0)}</span></div>`;
+  if (flash) { h += flash.html; flash = null; }
+  return h;
+}
+function ptable() {
+  let h = '';
+  for (let z = 1; z <= 118; z++) { const [r, c] = ptPos(z), s = SYM[z - 1]; h += `<div class="el ${draft.el.has(s) ? 'on' : ''}" data-s="${s}" style="grid-row:${r + (r >= 9 ? 1 : 0)};grid-column:${c}" title="${s}"><small>${z}</small>${s}</div>`; }
+  h += '<div class="el fb" style="grid-row:6;grid-column:3;cursor:default" title="lanthanides, below"><small>57–71</small>*</div><div class="el fb" style="grid-row:7;grid-column:3;cursor:default" title="actinides, below"><small>89–103</small>**</div><div class="ptrow-sep" style="grid-row:8"></div>';
+  return h;
+}
+function wire(step, T) {
+  $('#goto')?.addEventListener('click', () => openTemview([...sel][0]));
+  $$('#ptable .el[data-s]').forEach((el) => el.addEventListener('click', (e) => {
+    const s = el.dataset.s, add = e.ctrlKey || e.metaKey || e.shiftKey || multiOn();
+    if (add) { draft.el.has(s) ? draft.el.delete(s) : draft.el.add(s); } else { const was = draft.el.size === 1 && draft.el.has(s); draft.el = new Set(was ? [] : [s]); }
+    $$('#ptable .el[data-s]').forEach((x) => x.classList.toggle('on', draft.el.has(x.dataset.s)));
+    $('#elsel').textContent = enOrder(draft.el).join(', ') || '–';
+  }));
+  $('#elclear')?.addEventListener('click', () => { draft.el.clear(); renderPanel(); });
+  $$('input[name=mo]').forEach((r) => r.addEventListener('change', () => { draft.mo = r.value; }));
+  $$('.chip').forEach((c) => c.addEventListener('click', () => { const d = draft.fo[+c.dataset.r], e = c.dataset.e; if (e in d) delete d[e]; else d[e] = 1; renderPanel(); }));
+  $$('.formula input').forEach((inp) => inp.addEventListener('input', () => { const v = parseInt(inp.value, 10); draft.fo[+inp.dataset.r][inp.dataset.e] = v > 0 ? v : 1; }));
+  $$('.radios input').forEach((r) => r.addEventListener('change', () => { const m = /^(st|ord)(\d+)$/.exec(r.name); (m[1] === 'st' ? draft.st : draft.ord)[+m[2]] = r.value; }));
+  $('#check')?.addEventListener('click', () => check(step, T));
+}
+
+async function check(step, T) {
+  let ans, err = '';
+  if (step === 'el') { ans = [...draft.el]; if (!ans.length) err = 'Choose at least one element.'; }
+  if (step === 'mo') { ans = draft.mo; if (!ans) err = 'Choose one of the arrangements.'; }
+  if (step === 'fo') { ans = draft.fo.map((d) => ({ ...d })); if (ans.some((d) => !Object.keys(d).length)) err = 'Every part needs at least one element.'; }
+  if (step === 'st') {
+    const r = S.recs[T[0]], m = MO[r.mo];
+    ans = r.fo.map((d, i) => (m.atomsRole === i ? 'atoms' : draft.st[i] ? draft.st[i] + (isAlloy(d) ? (draft.ord[i] ? '/' + draft.ord[i] : '/?') : '') : null));
+    if (ans.some((v) => !v || v.endsWith('/?'))) err = 'Answer every question for every part.';
+  }
+  if (err) { flash = { html: `<div class="msg bad">${err}</div>` }; renderPanel(); return; }
+  const ok = [], bad = [];
+  for (const n of T) {
+    const r = rec(n); r.att[step]++;
+    const c = step === 'st' ? canon('st', { parts: r.fo, st: ans }, r.mo) : canon(step, ans, r.mo);
+    if ((await H(n, step, c)) === P.get(n).h[step]) { r[step] = step === 'el' ? [...ans] : structuredClone(ans); ok.push(n); } else bad.push(n);
+    await verify(n);
+  }
+  dirty = true;
+  const parts = [];
+  if (ok.length) parts.push(`<div class="msg ok">★ Correct${T.length > 1 ? ` for ${listNos(ok)}` : ''}: ${STEP_NAMES[step].toLowerCase()}.</div>`);
+  if (bad.length) parts.push(`<div class="msg bad">${T.length > 1 ? `Not correct for ${listNos(bad)}.${ok.length ? ' <button class="link" id="keepbad">Select only these</button>' : ''}` : 'Not correct yet. Look again with the microscope and try once more.'}</div>`);
+  flash = { html: parts.join('') };
+  const keep = bad;
+  if (ok.length) draft = null;
+  paint(); renderPanel();
+  $('#keepbad')?.addEventListener('click', () => select(new Set(keep)));
+}
+
+// ------------------------------------------------------------------ TEM-view
+const xyzBase = () => new URL('xyz/', location.href).href;
+function script(L, no) {
+  const p = no ? P.get(no) : null;
+  return `# Particle Detective: the FAU logo specimen, letter ${L}${p ? `, particle ${no}` : ''}
+# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run.
+LETTER = "${L}"
+GOTO_NM = ${p ? `(${p.s[0].toFixed(1)}, ${p.s[1].toFixed(1)})  # stage position of particle ${no}, in nm` : 'None  # or a stage position (x, y) in nm'}
+URL = "${xyzBase()}FAU_big_${L}.xyz.gz"
+
+import js
+import temview as tv
+
+tem = tv.connect()
+if str(getattr(js, "fauLetter", "")) != LETTER:
+    print("Downloading the letter " + LETTER + " (${XYZ_MB[L]} MB) and loading its atoms. This can take a minute...")
+    info = await js.eval("""(async () => {
+        const r = await fetch('""" + URL + """');
+        if (!r.ok) throw new Error('download failed (' + r.status + ')');
+        const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+        const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + LETTER + """.xyz' }));
+        if (o.error) throw new Error(o.error);
+        return o.json;
+    })()""")
+    js.fauLetter = LETTER
+    print(info)
+if GOTO_NM:
+    here = tem.move(0, 0)["stage_um"]
+    tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
+    tem.set(fov_nm=30)
+    print("The stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
+`;
+}
+async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
+async function openTemview(noOrLetter) {
+  const L = typeof noOrLetter === 'string' ? noOrLetter : P.get(noOrLetter).L, no = typeof noOrLetter === 'number' ? noOrLetter : null;
+  const t = script(L, no), copied = await copy(t);
+  if (!no) window.open(TEMVIEW, 'temview');
+  $('#tvTitle').textContent = no ? `Show particle ${no} in TEM-view` : `Investigate the ${L} in TEM-view`;
+  $('#tvSteps').innerHTML = (no
+    ? `<li>Go to your TEM-view tab. If it is closed, <a href="${TEMVIEW}" target="temview">open TEM-view</a> again.</li><li>Open the Python window (the <b>Python</b> button) if it is not open.</li>`
+    : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>.</li>')
+    + `<li>Click into the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> (on a Mac <kbd>⌘</kbd>) to paste the script${copied ? ' (it is already copied)' : ' below (copy it first)'}.</li>
+       <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>
+       <li>${no ? 'The stage moves to the particle. ' : ''}Close the Python window and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>`;
+  $('#tvScript').value = t;
+  $('#tvModal').hidden = false;
+}
+$('#tvCopy').onclick = async () => { const ok = await copy($('#tvScript').value); if (!ok) { $('#tvScript').select(); document.execCommand('copy'); } $('#tvCopy').textContent = 'Copied'; setTimeout(() => { $('#tvCopy').textContent = 'Copy script'; }, 1500); };
+$('#tvClose').onclick = () => { $('#tvModal').hidden = true; };
+$$('[data-letter]').forEach((b) => { b.onclick = () => openTemview(b.dataset.letter); });
+
+// ------------------------------------------------------------------ saving
+function snapshot() { return JSON.stringify({ ...S, name: $('#student').value.trim(), saved: new Date().toISOString() }); }
+function saveLocal() { try { localStorage.setItem(APP.key, snapshot()); dirty = false; note('Saved in this browser.'); renderStart(); } catch { note('This browser does not allow saving. Download a progress file instead.'); } }
+function download() {
+  const name = $('#student').value.trim().replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'student';
+  const b = new Blob([snapshot()], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
+  a.href = u; a.download = `particle-detective-${name}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
+  dirty = false; note('Progress file downloaded. Keep it to continue later on any computer.');
+}
+async function load(text, from) {
+  let d; try { d = JSON.parse(text); } catch { note('This file is not a Particle Detective progress file.'); return false; }
+  if (d.app !== APP.key || typeof d.recs !== 'object') { note('This file is not a Particle Detective progress file.'); return false; }
+  S = { ...fresh(), ...d }; $('#student').value = S.name || '';
+  await verifyAll(); sel = new Set(); draft = null; dirty = false; paint(); renderPanel();
+  note(`Progress loaded from ${from}.`); return true;
+}
+function note(t) { const n = $('#note'); n.textContent = t; n.hidden = false; clearTimeout(note.t); note.t = setTimeout(() => { n.hidden = true; }, 4000); }
+const savedLocal = () => { try { return localStorage.getItem(APP.key); } catch { return null; } };
+$('#btnSave').onclick = saveLocal; $('#btnDown').onclick = download;
+$('#btnOpen').onclick = () => $('#fileIn').click();
+$('#fileIn').onchange = async (e) => { const f = e.target.files[0]; if (f && (await load(await f.text(), f.name))) $('#startModal').hidden = true; e.target.value = ''; };
+window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+function renderStart() {
+  const s = savedLocal(); let when = '';
+  try { const d = JSON.parse(s); when = `${d.name ? d.name + ', ' : ''}saved ${new Date(d.saved).toLocaleString()}`; } catch { /* nothing saved */ }
+  $('#stContinue').hidden = !s; $('#stContinue').textContent = `Continue my saved work (${when})`;
+}
+$('#stNew').onclick = () => { S = fresh(); S.name = $('#stName').value.trim(); $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
+$('#stContinue').onclick = async () => { if (await load(savedLocal(), 'this browser')) $('#startModal').hidden = true; };
+$('#stOpen').onclick = () => $('#fileIn').click();
+$('#student').addEventListener('input', () => { S.name = $('#student').value.trim(); dirty = true; });
+
+// ------------------------------------------------------------------ my answers table
+$('#btnTable').onclick = () => {
+  const rows = [...P.keys()].filter((n) => starsOf(n) > 0).sort((a, b) => a - b).map((n) => {
+    const r = S.recs[n], p = passOf(n), m = MO[r.mo];
+    return `<tr><td>${n}</td><td>${P.get(n).L}</td><td>${starStr(starsOf(n))}</td><td>${p.el ? enOrder(r.el).join(', ') : ''}</td><td>${p.mo ? m.name : ''}</td><td>${p.fo ? r.fo.map((d, i) => (r.fo.length > 1 ? m.roles[i] + ': ' : '') + fhtml(d)).join('<br>') : ''}</td><td>${p.st ? r.st.map(structName).join('<br>') : ''}</td></tr>`;
+  }).join('');
+  $('#tableBody').innerHTML = rows ? `<table class="mine"><tr><th>No.</th><th>Letter</th><th>Stars</th><th>Elements</th><th>Morphology</th><th>Formula</th><th>Structure</th></tr>${rows}</table>` : '<p>No stars yet.</p>';
+  $('#tableModal').hidden = false;
+};
+$('#tableClose').onclick = () => { $('#tableModal').hidden = true; };
+$('#showLabels').onchange = paint; $('#showNums').onchange = paint;
+$('#btnHelp').onclick = () => { $('#helpModal').hidden = false; };
+$('#helpClose').onclick = () => { $('#helpModal').hidden = true; };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $$('.modal').forEach((m) => { if (m.id !== 'startModal') m.hidden = true; }); } });
+
+// ------------------------------------------------------------------ start
+if (!window.crypto?.subtle) document.body.innerHTML = '<p style="padding:20px">This page needs a secure (https) connection to check answers.</p>';
+buildSilhouette(); verifyAll().then(() => { paint(); renderPanel(); renderStart(); });

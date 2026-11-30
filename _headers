@@ -1,0 +1,4 @@
+/xyz/*
+  Access-Control-Allow-Origin: *
+  Content-Type: application/gzip
+  Cache-Control: public, max-age=86400
