@@ -4,7 +4,7 @@
 const DATA = window.SPECIMEN;
 const APP = { name: 'Particle Detective', version: '0.1', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
-const XYZ_MB = { F: 22, A: 16, U: 15 };
+const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
 const STEP_NAMES = { el: 'Elements', mo: 'Morphology', fo: 'Formula', st: 'Crystal structure' };
 
