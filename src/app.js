@@ -338,7 +338,7 @@ if GOTO_NM:
     here = tem.move(0, 0)["stage_um"]
     tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
     tem.set(fov_nm=30)
-    print("The stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
+    print("${p ? `Particle ${no}: t` : 'T'}he stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
 `;
 }
 async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
