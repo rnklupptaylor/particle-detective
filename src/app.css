@@ -185,3 +185,22 @@ td.refl span.st{font-weight:700}
 td.refl span.wk{color:var(--muted)}
 .hit,td.refl span.hit{background:#ffe08a;color:#1c2430;border-radius:3px;padding:0 2px}
 #tvOpenMsg{display:block;margin:8px 0}
+/* welcome */
+.dlg.welcome{max-width:720px;padding:0 0 18px;overflow:auto}
+.welcome .wtop{display:flex;align-items:center;gap:14px;padding:22px 26px 18px;background:linear-gradient(120deg,var(--accent-soft),var(--panel));border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.welcome .wtop svg{width:52px;height:52px;flex:none}
+.welcome .wtop h2{margin:0;font-size:26px;letter-spacing:.2px}
+.welcome .wtop p{margin:2px 0 0;color:var(--muted);font-size:14px}
+.welcome>p,.welcome>.wgoals,.welcome>.wsign,.welcome>#stMsg,.welcome>.wbtns,.welcome>.wnotes{margin-left:26px;margin-right:26px}
+.welcome .wlead{font-size:16px;line-height:1.5;margin-top:16px}
+.wgoals{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:4px 0 12px}
+.wgoals div{border:1px solid var(--line);border-radius:10px;padding:10px 10px 9px;display:flex;flex-direction:column;gap:2px;background:var(--bg)}
+.wgoals span{width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;font:700 13px/24px system-ui,sans-serif;text-align:center;margin-bottom:4px}
+.wgoals b{font-size:14px}.wgoals small{font-size:12.5px;color:var(--muted);line-height:1.35}
+.welcome .wtip{font-size:13.5px;color:var(--muted);line-height:1.45;margin-top:0}
+.wsign{display:grid;grid-template-columns:auto 130px 1fr;gap:6px 14px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--panel)}
+.wsign input{font-size:18px;padding:6px 10px;letter-spacing:1px;width:100%;box-sizing:border-box}
+.wsign .hint{font-size:12.5px;line-height:1.45}
+.welcome .wbtns{margin-top:14px}.welcome .wbtns .primary{font-size:16px;padding:8px 26px}
+.wnotes{display:flex;flex-direction:column;gap:3px;margin-top:14px;font-size:12.5px;color:var(--muted)}
+@media (max-width:640px){.wgoals{grid-template-columns:repeat(2,1fr)}.wsign{grid-template-columns:1fr}}
