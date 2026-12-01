@@ -1,5 +1,5 @@
 // ------------------------------------------------------------------ course overview page
-// Reads status or progress files that students submitted (for example through a StudOn exercise) and re-checks every
+// Reads status or progress files that students submitted (sent to a course on the server, or emailed as status files) and re-checks every
 // star from the stored answers with the same salted hashes as the app. Nothing leaves the browser.
 const P = new Map(DATA.parts.map((p) => [p.n, p]));
 const $ = (s, el = document) => el.querySelector(s);
@@ -23,12 +23,15 @@ async function check(recs) { // stars of every particle from the stored answers
 }
 async function addFile(f) {
   let d; try { d = JSON.parse(await f.text()); } catch { return `${f.name}: not a JSON file`; }
-  if (d.app !== APP.key || typeof d.recs !== 'object') return `${f.name}: not a Particle Detective file`;
+  return addData(d, f.name);
+}
+async function addData(d, file, live = false) {
+  if (d.app !== APP.key || typeof d.recs !== 'object') return `${file}: not a Particle Detective file`;
   const stars = await check(d.recs);
   const att = Object.values(d.recs).reduce((a, r) => a + STEPS.reduce((b, s) => b + (r?.att?.[s] ?? 0), 0), 0);
   const tot = Object.values(stars).reduce((a, b) => a + b, 0);
   const per = Object.fromEntries(LETTERS.map((L) => [L, DATA.parts.filter((p) => p.L === L && stars[p.n] === 4).length]));
-  const s = { file: f.name, name: (d.name || '').trim() || '(no name)', saved: d.saved || '', started: d.started || '', version: d.version || '', stars, tot,
+  const s = { live, file, name: (d.name || '').trim() || '(no name)', saved: d.saved || '', started: d.started || '', version: d.version || '', stars, tot,
     solved: Object.values(stars).filter((k) => k === 4).length, att, acc: att ? tot / att : 0, per, nb: Object.values(d.nb || {}).reduce((a, x) => a + (x.items?.length ?? 0), 0) };
   const i = students.findIndex((x) => x.name.toLowerCase() === s.name.toLowerCase() && s.name !== '(no name)');
   if (i >= 0) { if ((students[i].saved || '') <= s.saved) students[i] = s; return null; } // keep the newest file of each student
@@ -70,8 +73,13 @@ function render(errs = []) {
 function detail() {
   const s = students.find((x) => x.name === open);
   if (!s) { $('#detail').innerHTML = ''; return; }
-  $('#detail').innerHTML = `<h3>${esc(s.name)}: ${s.tot} stars, ${s.solved} particles solved</h3><p class="hint">File ${esc(s.file)} · started ${fmt(s.started)} · saved ${fmt(s.saved)} · app version ${esc(s.version)}</p>
+  $('#detail').innerHTML = `<h3>${esc(s.name)}: ${s.tot} stars, ${s.solved} particles solved</h3><p class="hint">${s.live ? `Sent to the course${live ? ` <button class="link" id="delSt">remove ${esc(s.name)} from the course</button>` : ''}` : `File ${esc(s.file)}`} · started ${fmt(s.started)} · saved ${fmt(s.saved)} · app version ${esc(s.version)}</p>
     <div class="grid">${[...P.keys()].sort((a, b) => a - b).map((no) => `<span class="s${s.stars[no]}" title="Particle ${no} (${P.get(no).L}): ${s.stars[no]} stars">${no}<br>${'★'.repeat(s.stars[no]) || '·'}</span>`).join('')}</div>`;
+  $('#delSt')?.addEventListener('click', async () => {
+    if (!confirm(`Remove ${s.name} from the course ${live.code}? Their status is deleted from the server.`)) return;
+    const r = await fetch(`/api/course/${live.code}/${encodeURIComponent(s.name)}`, { method: 'DELETE', headers: { authorization: 'Key ' + live.key } });
+    if (r.ok) { open = null; refresh(); } else alert('Could not remove: ' + ((await r.json().catch(() => ({}))).error ?? r.status));
+  });
   $('#detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 $('#pick').onclick = () => $('#files').click();
@@ -81,6 +89,58 @@ dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('o
 dz.addEventListener('dragleave', () => dz.classList.remove('over'));
 dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('over'); addFiles([...e.dataTransfer.files].filter((f) => f.name.endsWith('.json'))); });
 $('#clear').onclick = () => { students = []; open = null; render(); };
+
+// --- live course: students send their status to the server under a course code; this page reads it with the key
+let live = null; // { code, key, title }
+const myCourses = () => { try { return JSON.parse(localStorage.getItem('pd-courses') || '[]'); } catch { return []; } };
+const keepCourse = (c) => { try { localStorage.setItem('pd-courses', JSON.stringify([c, ...myCourses().filter((x) => x.code !== c.code)])); } catch { /* private mode */ } };
+const appLink = (code) => new URL(`./?course=${code}`, location.href).href;
+const orgLink = (c) => new URL(`course.html#${c.code}.${c.key}`, location.href).href;
+function courseBox() {
+  const mine = myCourses();
+  $('#live').innerHTML = live
+    ? `<div class="msg info"><b>Course ${esc(live.title)}</b>, code <b style="font-size:18px;letter-spacing:2px">${live.code}</b>. Students press <b>Share</b> in Particle Detective and type this code, or open <a href="${appLink(live.code)}" target="_blank">${esc(appLink(live.code))}</a> (the code is then filled in).
+        <div class="row"><button class="primary" id="lvRefresh">Refresh</button><span class="hint" id="lvWhen"></span><span class="sp"></span><button id="lvCopy">Copy the student link</button><button id="lvClose">Close course</button><button id="lvDel">Delete course</button></div>
+        <p class="hint">Your link to this page (keep it private: it opens the course without the key prompt): <input type="text" readonly value="${esc(orgLink(live))}" style="width:100%" onclick="this.select()"></p></div>`
+    : `<div class="row"><b>Live course:</b><input type="text" id="lvTitle" placeholder="Course title, e.g. Nanoparticles WS 2026" size="34"><button class="primary" id="lvNew">Create a course</button></div>
+       ${mine.length ? `<div class="row"><span class="hint">Your courses in this browser:</span>${mine.map((c) => `<button data-c="${c.code}">${esc(c.title)} (${c.code})</button>`).join('')}</div>` : ''}
+       <div class="row"><span class="hint">Or open a course:</span><input type="text" id="lvCode" placeholder="code" size="8"><input type="text" id="lvKey" placeholder="key" size="26"><button id="lvOpen">Open</button></div><div id="lvMsg"></div>`;
+  if (live) {
+    $('#lvRefresh').onclick = refresh; $('#lvClose').onclick = () => { live = null; history.replaceState(null, '', location.pathname); students = students.filter((s) => !s.live); courseBox(); render(); };
+    $('#lvCopy').onclick = () => navigator.clipboard?.writeText(appLink(live.code));
+    $('#lvDel').onclick = async () => {
+      if (!confirm(`Delete the course ${live.title} (${live.code}) and every status sent to it? This cannot be undone.`)) return;
+      const r = await fetch(`/api/course/${live.code}`, { method: 'DELETE', headers: { authorization: 'Key ' + live.key } });
+      if (!r.ok) { alert('Could not delete the course.'); return; }
+      try { localStorage.setItem('pd-courses', JSON.stringify(myCourses().filter((x) => x.code !== live.code))); } catch { /* private mode */ }
+      live = null; history.replaceState(null, '', location.pathname); students = students.filter((s) => !s.live); courseBox(); render();
+    };
+  } else {
+    const say = (t) => { $('#lvMsg').innerHTML = `<p class="msg bad">${esc(t)}</p>`; };
+    $('#lvNew').onclick = async () => {
+      const title = $('#lvTitle').value.trim(); if (!title) { $('#lvTitle').focus(); return; }
+      const r = await fetch('/api/course', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) }).catch(() => null);
+      const o = await r?.json().catch(() => ({}));
+      if (!r?.ok) { say(o?.error ?? 'Could not reach the server.'); return; }
+      keepCourse(o); openCourse(o);
+    };
+    $$('#live [data-c]').forEach((b) => { b.onclick = () => openCourse(myCourses().find((c) => c.code === b.dataset.c)); });
+    $('#lvOpen').onclick = () => openCourse({ code: $('#lvCode').value.trim().toUpperCase(), key: $('#lvKey').value.trim() });
+  }
+}
+async function openCourse(c) { live = { ...c }; history.replaceState(null, '', `#${c.code}.${c.key}`); if (!(await refresh())) { live = null; courseBox(); } }
+async function refresh() {
+  const r = await fetch(`/api/course/${live.code}`, { headers: { authorization: 'Key ' + live.key } }).catch(() => null);
+  const o = await r?.json().catch(() => ({}));
+  if (!r?.ok) { courseBox(); $('#lvMsg') && ($('#lvMsg').innerHTML = `<p class="msg bad">${esc(o?.error ?? 'Could not reach the server.')}</p>`); return false; }
+  live.title = o.title; keepCourse({ code: live.code, key: live.key, title: o.title });
+  students = students.filter((s) => !s.live);
+  for (const st of o.students) await addData({ ...st.data, name: st.nick, saved: st.saved }, st.nick, true);
+  courseBox(); render(); $('#lvWhen').textContent = `${o.students.length} student${o.students.length === 1 ? '' : 's'} · updated ${new Date().toLocaleTimeString([], { timeStyle: 'short' })}`;
+  return true;
+}
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+{ const m = /^#([A-Za-z0-9]+)\.([a-z0-9]+)$/.exec(location.hash); if (m) openCourse({ code: m[1].toUpperCase(), key: m[2] }); else courseBox(); }
 $('#csv').onclick = () => {
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
   const rows = [['Student', 'Stars', 'Solved', 'F solved', 'A solved', 'U solved', 'Checks', 'Stars per check', 'Measurements', 'Saved', 'File', ...[...P.keys()].sort((a, b) => a - b).map((n) => `P${n}`)]];

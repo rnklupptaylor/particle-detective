@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.5', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.6', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -550,19 +550,45 @@ function note(t) { const n = $('#note'); n.textContent = t; n.hidden = false; cl
 const savedLocal = () => { try { return localStorage.getItem(APP.key); } catch { return null; } };
 $('#btnSave').onclick = saveLocal; $('#btnDown').onclick = download;
 const fileName = (t) => t.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-function share() { // a small status file to upload to StudOn: answers and attempts, no notebook
-  const name = $('#student').value.trim();
-  if (!name) { note('Type your name first (top right), so that your StudOn file shows whose work it is.'); $('#student').focus(); return; }
+const COURSE_LINK = (new URLSearchParams(location.search).get('course') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+function statusData(name) { // answers and attempts, no notebook
   const recs = Object.fromEntries(Object.entries(S.recs).filter(([, r]) => r && (r.el || STEPS.some((s) => r.att?.[s]))));
   const stars = [...P.keys()].reduce((a, n) => a + starsOf(n), 0), solved = [...P.keys()].filter((n) => starsOf(n) === 4).length;
-  const d = { app: APP.key, kind: 'status', version: APP.version, name, started: S.started, saved: new Date().toISOString(), stars, solved, recs };
-  const fn = `particle-detective-status-${fileName(name)}-${new Date().toISOString().slice(0, 10)}.json`;
+  return { app: APP.key, kind: 'status', version: APP.version, name, started: S.started, saved: new Date().toISOString(), stars, solved, recs };
+}
+function share() {
+  const d = statusData('');
+  $('#shareSum').innerHTML = `You have <b>${d.stars}</b> stars and <b>${d.solved}</b> of ${P.size} particles solved.`;
+  $('#shCode').value = S.share?.code ?? COURSE_LINK; $('#shNick').value = S.share?.nick ?? ''; $('#shMsg').innerHTML = $('#shFileMsg').innerHTML = '';
+  $('#shareModal').hidden = false;
+}
+async function sendShare() {
+  const code = $('#shCode').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), nick = $('#shNick').value.trim().replace(/\s+/g, ' ');
+  const msg = (t, ok) => { $('#shMsg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${t}</div>`; };
+  if (!code) return msg('Type the course code.');
+  if (!nick) return msg('Choose a nickname (not your real name).');
+  const name = $('#student').value.trim();
+  if (name && nick.toLowerCase().includes(name.toLowerCase().split(/\s+/)[0]) && name.length > 2) return msg('This nickname contains your name. Choose a nickname that does not identify you.');
+  S.share = { token: S.share?.token ?? [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), code, nick }; dirty = true;
+  $('#shSend').disabled = true; msg('Sending…', true);
+  try {
+    const r = await fetch('/api/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, nick, token: S.share.token, data: statusData(nick) }) });
+    const o = await r.json().catch(() => ({}));
+    if (!r.ok) msg(esc(o.error || `The server answered ${r.status}.`));
+    else msg(`Sent to the course <b>${esc(o.course)}</b> as <b>${esc(nick)}</b> at ${new Date(o.saved).toLocaleTimeString([], { timeStyle: 'short' })}. Save your progress too, so that you keep the same nickname next time.`, true);
+  } catch { msg('Could not reach the server. Check your internet connection, or download a status file and email it (below).'); }
+  $('#shSend').disabled = false;
+}
+function shareFile() {
+  const name = $('#shNick').value.trim().replace(/\s+/g, ' ');
+  if (!name) { $('#shFileMsg').innerHTML = '<div class="msg bad">Type your nickname above first.</div>'; $('#shNick').focus(); return; }
+  const d = statusData(name), fn = `particle-detective-status-${fileName(name)}-${new Date().toISOString().slice(0, 10)}.json`;
   const b = new Blob([JSON.stringify(d)], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
   a.href = u; a.download = fn; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
-  $('#shareTxt').innerHTML = `Your status file has been downloaded: <b>${stars}</b> stars, <b>${solved}</b> of ${P.size} particles solved.`;
-  $('#shareFile').textContent = fn; $('#shareModal').hidden = false;
+  $('#shFileMsg').innerHTML = `<div class="msg ok">Downloaded <b>${esc(fn)}</b>. It is in your Downloads folder: attach it to your email.</div>`;
 }
 $('#btnShare').onclick = share; $('#shareClose').onclick = () => { $('#shareModal').hidden = true; };
+$('#shSend').onclick = sendShare; $('#shFile').onclick = shareFile;
 $('#btnOpen').onclick = () => $('#fileIn').click();
 $('#fileIn').onchange = async (e) => { const f = e.target.files[0]; if (f && (await load(await f.text(), f.name))) $('#startModal').hidden = true; e.target.value = ''; };
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
