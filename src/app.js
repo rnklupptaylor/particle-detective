@@ -249,8 +249,8 @@ function renderPanel() {
        <div class="row"><button id="goto">Find particle in TEM-view</button><button id="snap">Keep what TEM-view shows</button></div>
        <p class="hint">TEM-view loads letter ${P.get(nos[0]).L} and centres this particle. Then use the microscope yourself. <b>Keep what TEM-view shows</b> puts the current image, pattern or spectrum into the notebook of the particle in the middle of the field of view.</p>
        <h3>Automated measurements</h3>
-       <div class="row rec"><button data-task="tem">TEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button></div>
-       <p class="hint">TEM-view centres the particle, records the measurement and sends it to the notebook below. Diffraction spots are measured, and EDS spectra can be quantified there.</p>
+       <div class="row rec"><button data-task="tem">TEM image</button><button data-task="stem">HAADF-STEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button><button data-task="eels">EELS spectrum</button></div>
+       <p class="hint">TEM-view centres the particle, records the measurement and sends it to the notebook below. Images show the whole particle at full resolution (TEM-view records several fields of view and stitches them). Diffraction spots are measured, and EDS spectra can be quantified there.</p>
        <div id="tvStatus" hidden></div></section>
        <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
        <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">${flash?.top ? flash.html : ''}`
@@ -423,9 +423,9 @@ async function check(step, T) {
 // ------------------------------------------------------------------ TEM-view
 const xyzBase = () => new URL('xyz/', location.href).href;
 const TASKS = { tem: 'TEM image', diff: 'diffraction pattern (SAED)', eds: 'EDS spectrum' };
-function edsFov(p) { // EDS field of view: the particle and a little of its surroundings
-  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let i = 0; i < p.p.length; i += 2) { x0 = Math.min(x0, p.p[i]); x1 = Math.max(x1, p.p[i]); y0 = Math.min(y0, p.p[i + 1]); y1 = Math.max(y1, p.p[i + 1]); }
-  return Math.max(8, Math.min(12, Math.round(Math.max(x1 - x0, y1 - y0) * 1.25)));
+function bbox(p) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let i = 0; i < p.p.length; i += 2) { x0 = Math.min(x0, p.p[i]); x1 = Math.max(x1, p.p[i]); y0 = Math.min(y0, p.p[i + 1]); y1 = Math.max(y1, p.p[i + 1]); } return { w: x1 - x0, h: y1 - y0 }; }
+function edsFov(p) { // EDS and EELS field of view: the whole particle and a little of its surroundings
+  const b = bbox(p); return Math.max(8, Math.min(80, Math.round(Math.max(b.w, b.h) * 1.2 + 2)));
 }
 function script() {
   const mb = JSON.stringify(XYZ_MB).replace(/"/g, "'");
@@ -470,16 +470,54 @@ def goto(x, y):
     here = tem.move(0, 0)["stage_um"]
     tem.move(x - here[0] * 1000, y - here[1] * 1000)
 
-async def send(acq, extra):
+async def send(acq, extra, arrays=None, cal=None):
     st = acq.meta.get("state", {})
     arrays = [{"name": k, "shape": list(a.shape), "data": to_js(np.ascontiguousarray(a, dtype=np.float32).tobytes())}
-              for k, a in acq.arrays.items() if k != "probe" and a.ndim <= 2 and a.size <= 1100000]
-    cal = {k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}
+              for k, a in (arrays or acq.arrays).items() if k != "probe" and a.ndim <= 2 and a.size <= 4000000 and float(a.max()) > float(a.min())]
+    cal = {**{k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}, **(cal or {})}
     post({"app": "particle-detective", "kind": "acq", "letter": str(getattr(js, "fauLetter", "")), "mode": acq.meta.get("mode"),
           "clarity": st.get("clarity"), "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10,
           "kV": st.get("kV"), "df": st.get("df"), "sa_nm": st.get("sa"), "calibration": cal, "arrays": arrays, **extra})
 
-NAMES = {"tem": "TEM image", "diff": "diffraction pattern", "eds": "EDS spectrum"}
+NAMES = {"tem": "TEM image", "stem": "HAADF-STEM image", "diff": "diffraction pattern", "eds": "EDS spectrum", "eels": "EELS spectrum"}
+
+def shift(P, Q):  # how far (rows, columns) the content of Q lies from that of P, by cross-correlation
+    P = P - P.mean(); Q = Q - Q.mean()
+    F = np.fft.ifft2(np.fft.fft2(P) * np.conj(np.fft.fft2(Q))).real
+    i = np.unravel_index(F.argmax(), F.shape)
+    return [v if v < n // 2 else v - n for v, n in zip(i, F.shape)]
+
+def montage(x, y, w, h, id):
+    # The whole particle at full resolution: fields of 11.2 nm (224 pixels), overlapping, stitched into one image.
+    # The pixel size is measured first from a 2 nm stage shift (the STEM scan is not exactly its nominal size).
+    tem.set(fov_nm=11.2)
+    goto(x, y); centre = tem.acquire(); A = centre.arrays["image"]; n = A.shape[0]
+    goto(x + 2, y + 2); B = tem.acquire().arrays["image"]
+    r, c = shift(A, B)
+    py, px = r / 2, c / 2  # pixels per nm
+    if not (10 < px < 40 and 10 < py < 40):
+        py = px = n / 11.2
+    fx, fy = n / px, n / py  # true field of view, nm
+    sx, sy = 0.8 * fx, 0.8 * fy  # stage steps: neighbouring fields overlap by a fifth
+    nx = 1 + max(0, int(np.ceil((w + 2 - fx) / sx))); ny = 1 + max(0, int(np.ceil((h + 2 - fy) / sy)))
+    while nx * ny > 64:  # very large: fewer, wider steps (still overlapping)
+        sx *= 1.1; sy *= 1.1; nx = 1 + max(0, int(np.ceil((w + 2 - fx) / sx))); ny = 1 + max(0, int(np.ceil((h + 2 - fy) / sy)))
+    if nx * ny == 1:
+        goto(x, y)
+        return centre, A, 10 / px
+    status("Recording %d fields of view (%d x %d) to show the whole particle..." % (nx * ny, nx, ny), id)
+    cs = [round(i * sx * px) for i in range(nx)]; rs = [round(j * sy * py) for j in range(ny)]
+    H, W = rs[-1] + n, cs[-1] + n
+    acc = np.zeros((H, W)); wt = np.zeros((H, W))
+    e = np.minimum(1, (np.arange(n) + 1) / max(8, n - round(sx * px)))  # feathered edges blend the overlaps
+    win = np.outer(np.minimum(e, e[::-1]), np.minimum(e, e[::-1]))
+    for j in range(ny):
+        for i in range(nx):
+            goto(x + (i - (nx - 1) / 2) * sx, y + (j - (ny - 1) / 2) * sy)
+            a = tem.acquire().arrays["image"]
+            acc[rs[j]:rs[j] + n, cs[i]:cs[i] + n] += a * win; wt[rs[j]:rs[j] + n, cs[i]:cs[i] + n] += win
+    goto(x, y)
+    return centre, (acc / np.maximum(wt, 1e-9)).astype(np.float32), 10 / px
 
 async def run(d):
     id = d.get("id")
@@ -508,14 +546,29 @@ async def run(d):
         else:
             status("Recording the " + NAMES[task] + " of particle " + str(no) + "...", id)
             extra = {"particle": no, "task": task, "id": id}
-            if task == "tem":
-                tem.set(mode="tem", fov_nm=12)  # conventional TEM (bright field), 12 nm field of view
-                acq = tem.acquire()
+            if task in ("tem", "stem"):
+                if task == "tem":
+                    tem.set(mode="tem")  # conventional TEM (bright field)
+                else:
+                    tem.set(mode="stem", detector="haadf")  # high-angle annular dark field: brightness grows with atomic number
+                acq, img, pa = montage(d["x"], d["y"], d.get("w", 10), d.get("h", 10), id)
+                arrays = {"image": img}
+                if "diffractogram" in acq.arrays:
+                    arrays["diffractogram"] = acq.arrays["diffractogram"]  # of the central field
+                extra["fov_nm"] = max(img.shape) * pa / 10
+                await send(acq, extra, arrays, {"pixel_A": pa})
+                status("Sent the " + NAMES[task] + " of particle " + str(no) + " to Particle Detective.", id, True)
+                return
+            elif task == "eels":
+                tem.set(mode="eels", eels_range="core", fov_nm=d.get("fov", 10))  # the spectrum of the whole field: the particle
+                tem.set(eels_dispersion=1, eels_offset_eV=100, eels_exposure_s=2)  # 100 to 2147 eV, 1 eV per channel
+                acq = tem.acquire(40)  # 2 s
+                acq.arrays.pop("map", None)  # an energy-filtered map of one window: not needed here
             elif task == "diff":
                 tem.set(mode="diff")  # selected-area diffraction: the selected area is centred on the particle
                 acq = tem.acquire()
             else:
-                tem.set(mode="eds", fov_nm=d.get("fov", 10))  # the particle fills the field of view
+                tem.set(mode="eds", fov_nm=d.get("fov", 10))  # the whole particle and a little of its surroundings
                 acq = tem.acquire(1000)  # 50 s: 1000 frames of 50 ms
                 try:
                     extra["eds_fwhm_eV"] = tem.analyze("fit_eds")["truth"]["fwhm_MnKa_eV"]  # the detector's resolution
@@ -558,7 +611,7 @@ async function copy(t) { try { await navigator.clipboard.writeText(t); return tr
 
 // --- the link to TEM-view
 const tv = { win: null, ok: false, pending: null, waits: new Map(), seq: 0 };
-const TV_LABEL = { letter: 'load the letter', find: 'find the particle', snap: 'keep what TEM-view shows', tem: 'record the TEM image', diff: 'record the diffraction pattern', eds: 'record the EDS spectrum' };
+const TV_LABEL = { letter: 'load the letter', find: 'find the particle', snap: 'keep what TEM-view shows', tem: 'record the TEM image', stem: 'record the HAADF-STEM image', diff: 'record the diffraction pattern', eds: 'record the EDS spectrum', eels: 'record the EELS spectrum' };
 function tvPost(o) { if (!tv.win || tv.win.closed) return false; try { tv.win.postMessage({ app: 'particle-detective', ...o }, TV_ORIGIN); return true; } catch { return false; } }
 function tvPing(ms = 1200) {
   return new Promise((res) => {
@@ -581,7 +634,8 @@ function cmdFor(target, task) {
   if (typeof target === 'string') return { kind: 'cmd', task: 'letter', letter: target };
   const p = P.get(target), c = { kind: 'cmd', task, letter: p.L, particle: target };
   if (task !== 'snap') { c.x = +p.s[0].toFixed(2); c.y = +p.s[1].toFixed(2); }
-  if (task === 'eds') c.fov = edsFov(p);
+  if (task === 'eds' || task === 'eels') c.fov = edsFov(p);
+  if (task === 'tem' || task === 'stem') { const b = bbox(p); c.w = +b.w.toFixed(1); c.h = +b.h.toFixed(1); }
   return c;
 }
 const cmdText = (c) => `${TV_LABEL[c.task]}${c.particle ? ` (particle ${c.particle})` : c.task === 'letter' ? ` ${c.letter}` : ''}`;

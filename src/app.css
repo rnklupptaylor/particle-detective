@@ -132,14 +132,15 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;paddi
 .acq .ah{display:flex;gap:6px;align-items:baseline;justify-content:space-between;font-size:12.5px;color:var(--muted)}
 .thumbs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .th{display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px;width:92px;font-size:11px;line-height:1.2;color:var(--muted)}
-.th img{width:84px;height:84px;object-fit:cover;image-rendering:pixelated;background:#000;border-radius:3px}
+.th img{width:84px;height:84px;object-fit:cover;background:#000;border-radius:3px}
 .th.spec img{object-fit:contain;background:#fff;image-rendering:auto}
 .th.on{outline:2px solid var(--accent)}
 .th span{max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nbdot{fill:#1f5fbf;stroke:#fff;stroke-width:.35;pointer-events:none}
 .dlg.wide{max-width:760px}
+.vwscroll{overflow:auto;max-width:100%}
 .vwimg{position:relative;width:100%;max-width:640px;margin:0 auto}
-.vwimg img{width:100%;display:block;image-rendering:pixelated;background:#000}
+.vwimg img{width:100%;display:block;background:#000}
 .vwimg.spec img{image-rendering:auto;background:#fff}
 .sbar{position:absolute;right:4%;bottom:5%;height:5px;background:#fff;box-shadow:0 0 0 1px #000}
 .sbar span{position:absolute;right:0;bottom:8px;color:#fff;font-size:13px;font-weight:600;text-shadow:0 0 3px #000;white-space:nowrap}

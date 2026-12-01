@@ -36,7 +36,7 @@ function particleAt(L, xs, ys, fov) { // the particle at the centre of a TEM-vie
 }
 
 // --- drawing the arrays
-const MODE_NAME = { tem: 'TEM', stem: 'STEM', saed: 'SAED', cbed: 'CBED', eds: 'EDS', eels: 'EELS' };
+const MODE_NAME = { tem: 'TEM', stem: 'HAADF-STEM', saed: 'SAED', cbed: 'CBED', eds: 'EDS', eels: 'EELS' };
 function panelLabel(name, mode) {
   const M = MODE_NAME[mode] ?? String(mode ?? '').toUpperCase();
   if (name === 'image') return `${M} image`;
@@ -61,7 +61,39 @@ function drawImage(v, w, h, log) {
   const cx = cv.getContext('2d'), im = cx.createImageData(w, h);
   for (let i = 0; i < w * h; i++) { const g = Math.max(0, Math.min(255, Math.round(((v[i] - a) / (b - a)) * 255))); im.data.set([g, g, g, 255], 4 * i); }
   cx.putImageData(im, 0, 0);
-  return cv.toDataURL('image/jpeg', 0.92);
+  return encode(cv);
+}
+function encode(cv, q = 0.9) { // WebP where the browser can write it (much smaller for the same quality), JPEG otherwise
+  const u = cv.toDataURL('image/webp', q); return u.startsWith('data:image/webp') ? u : cv.toDataURL('image/jpeg', 0.92);
+}
+// Smaller versions of an image (thumbnails, an image fitted to the window) are made by averaging each new pixel over
+// the area it covers. The browser's own scaling interpolates between neighbouring pixels, and with lattice fringes of
+// 3 to 5 pixels that folds them into false patterns (moiré).
+function shrinkImg(src, tw, th, crop = null) {
+  return new Promise((res) => {
+    const im = new Image();
+    im.onload = () => {
+      const [sx, sy, w, h] = crop ?? [0, 0, im.naturalWidth, im.naturalHeight]; tw = Math.max(1, Math.min(w, Math.round(tw))); th = Math.max(1, Math.min(h, Math.round(th)));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const c = cv.getContext('2d'); c.drawImage(im, -sx, -sy);
+      const d = c.getImageData(0, 0, w, h).data, g = new Float32Array(w * h); for (let i = 0; i < w * h; i++) g[i] = d[4 * i];
+      const box = (n, m) => { // weights of source pixels 0..n-1 for each of m target pixels
+        const out = [], k = n / m;
+        for (let j = 0; j < m; j++) { const a = j * k, b = a + k, ws = []; for (let i = Math.floor(a); i < Math.min(n, Math.ceil(b)); i++) ws.push([i, Math.min(b, i + 1) - Math.max(a, i)]); out.push(ws); }
+        return out;
+      };
+      const bx = box(w, tw), by = box(h, th), t = new Float32Array(tw * h), o = cx2(tw, th);
+      for (let y = 0; y < h; y++) for (let x = 0; x < tw; x++) { let s = 0, n = 0; for (const [i, q] of bx[x]) { s += q * g[y * w + i]; n += q; } t[y * tw + x] = s / n; }
+      const od = o.c.createImageData(tw, th);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) { let s = 0, n = 0; for (const [i, q] of by[y]) { s += q * t[i * tw + x]; n += q; } const v = Math.round(s / n); od.data.set([v, v, v, 255], 4 * (y * tw + x)); }
+      o.c.putImageData(od, 0, 0); res(encode(o.cv, 0.85));
+    };
+    im.onerror = () => res(null); im.src = src;
+  });
+}
+function cx2(w, h) { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return { cv, c: cv.getContext('2d') }; }
+function thumbOf(p, size = 168) { // the middle square, as the thumbnail shows it
+  const m = Math.min(p.w, p.h); if (m <= size && p.w === p.h) return Promise.resolve(null);
+  return shrinkImg(p.img, Math.min(size, m), Math.min(size, m), [Math.round((p.w - m) / 2), Math.round((p.h - m) / 2), m, m]);
 }
 function niceStep(span, n) { const r = span / n, p = 10 ** Math.floor(Math.log10(r)), m = r / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p; }
 function drawSpectrum(v, x0, dx, unit) {
@@ -87,7 +119,7 @@ function renderArray(a, d) {
     if (cal.energy_keV_per_bin) { dx = cal.energy_keV_per_bin; x0 = cal.energy_start_keV ?? 0; unit = 'keV'; }
     else if (cal.energy_eV_per_channel) { dx = cal.energy_eV_per_channel; x0 = cal.energy_start_eV ?? 0; unit = 'eV'; }
     const keep = unit === 'keV' ? { raw: Array.from(v, Math.round), dE: dx } : {};
-    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true, ...keep };
+    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true, ...keep, ...(unit === 'eV' && x0 > 20 ? { eels: true } : {}) };
   }
   const [h, w] = a.shape, log = a.name === 'diffractogram' || a.name === 'pattern';
   if (a.name === 'pattern' && cal.k_per_px_invA) return { name: a.name, label, img: drawImage(v, w, h, log), w, h, kpp: cal.k_per_px_invA, spots: findSpots(v, w, h, cal.k_per_px_invA) };
@@ -132,6 +164,7 @@ function receive(d) {
   nbOf(no ?? 'inbox').items.push(item); dirty = true;
   if (no && sel.size === 1 && sel.has(no) && $('#accNb')) { accOpen.nb = true; $('#accNb').open = true; }
   paint(); refreshNotebook();
+  Promise.all(panels.map(async (p) => { if (!p.spec) { const t = await thumbOf(p); if (t) p.th = t; } })).then(() => { dirty = true; refreshNotebook(); });
   const what = panels.map((p) => p.label).join(', ');
   const sp = panels.find((q) => q.spots);
   const extraTxt = sp ? ` ${sp.spots.length} diffraction spot${sp.spots.length === 1 ? '' : 's'} found${sp.spots.length ? ': d = ' + spotGroups(sp.spots).map((q) => q.d.toFixed(2)).join(', ') + ' Å' : ''}.` : '';
@@ -176,7 +209,7 @@ function itemHead(it) {
 }
 function cardsHtml(key) {
   return nbOf(key).items.map((it) => `<div class="acq" data-id="${it.id}"><div class="ah"><span>${esc(itemHead(it))}</span><button class="link" data-del="${it.id}" title="Delete">Delete</button></div>${itemSummary(it)}
-    <div class="thumbs">${it.panels.map((p, i) => `<button class="th ${p.spec ? 'spec' : ''}" data-open="${it.id}:${i}" title="${esc(p.label)}"><img src="${p.img}" alt="${esc(p.label)}"><span>${esc(p.label)}</span></button>`).join('')}</div></div>`).join('')
+    <div class="thumbs">${it.panels.map((p, i) => `<button class="th ${p.spec ? 'spec' : ''}" data-open="${it.id}:${i}" title="${esc(p.label)}"><img src="${p.th ?? p.img}" alt="${esc(p.label)}"><span>${esc(p.label)}</span></button>`).join('')}</div></div>`).join('')
     || '<p class="hint">Nothing yet.</p>';
 }
 function itemSummary(it) {
@@ -228,20 +261,27 @@ function scaleBar(p) {
   const span = p.w * p.px_nm, L = niceStep(span, 5) * (niceStep(span, 5) * 2 <= span / 3 ? 2 : 1);
   return `<div class="sbar" style="width:${(100 * L) / span}%"><span>${L >= 1 ? +L.toFixed(1) + ' nm' : +(L * 10).toFixed(1) + ' Å'}</span></div>`;
 }
-let viewing = null;
+let viewing = null; const fitted = new Map();
 function openViewer(key, id, i) {
   const it = nbOf(key).items.find((x) => x.id === id); if (!it) return; const p = it.panels[i]; viewing = { key, id };
   $('#vwTitle').textContent = p.label;
   const ov = p.spots ? `<svg class="spots" viewBox="0 0 ${p.w} ${p.h}">${p.spots.map((q) => [[q.x, q.y], q.pair].filter(Boolean).map(([x, y]) => `<circle cx="${x + 0.5}" cy="${y + 0.5}" r="${p.w / 40}"/><text x="${x + 0.5 + p.w / 30}" y="${y + 0.5 - p.w / 40}">${q.n}</text>`).join('')).join('')}</svg>` : '';
-  $('#vwBody').innerHTML = `<div class="vwimg ${p.spec ? 'spec' : ''}"><img src="${p.img}" alt="${esc(p.label)}">${scaleBar(p)}${ov}</div>
+  const big = !p.spec && Math.max(p.w, p.h) > 640, tall = !p.spec && p.h > p.w;
+  $('#vwBody').innerHTML = `<div class="vwscroll"><div class="vwimg ${p.spec ? 'spec' : ''}" ${tall ? `style="max-width:${Math.max(60, Math.round((520 * p.w) / p.h))}px"` : ''}><img src="${p.img}" alt="${esc(p.label)}">${scaleBar(p)}${ov}</div></div>
+    ${big ? '<p class="hint"><button class="link" id="vwFull">Show every pixel</button> (scroll sideways to see the whole particle)</p>' : ''}
     ${p.res_nm ? `<p class="hint">Element map at ${p.res_nm} nm resolution, as on a conventional (not aberration-corrected) microscope: Particle Detective has blurred TEM-view's map, whose atom columns assume an aberration-corrected probe and a particle that the beam does not damage. See Help.</p>` : ''}
     ${p.spots ? spotTable(p, it) + refBox(p) : ''}${p.raw ? edsBox(it, p) : ''}
     <p class="hint">${esc(itemHead(it))}${it.from === 'TEM-view' ? ` · stage x = ${(+it.x_nm).toFixed(1)} nm, y = ${(+it.y_nm).toFixed(1)} nm (letter ${it.L})` : ''}${p.px_nm ? ` · ${p.w} × ${p.h} pixels of ${+(p.px_nm * 10).toFixed(3)} Å` : ''}</p>
-    ${it.panels.length > 1 ? `<div class="thumbs">${it.panels.map((q, j) => `<button class="th ${q.spec ? 'spec' : ''} ${j === i ? 'on' : ''}" data-j="${j}"><img src="${q.img}" alt=""><span>${esc(q.label)}</span></button>`).join('')}</div>` : ''}`;
+    ${it.panels.length > 1 ? `<div class="thumbs">${it.panels.map((q, j) => `<button class="th ${q.spec ? 'spec' : ''} ${j === i ? 'on' : ''}" data-j="${j}"><img src="${q.th ?? q.img}" alt=""><span>${esc(q.label)}</span></button>`).join('')}</div>` : ''}`;
   $$('#vwBody [data-j]').forEach((b) => b.addEventListener('click', () => openViewer(key, id, +b.dataset.j)));
+  if (!p.spec) { // fitted to the window: shrunk step by step (as the thumbnails), so that fine lattice fringes do not turn into moiré
+    const im = $('#vwBody .vwimg img'), tw = Math.round(Math.min(640, $('#vwBody').clientWidth || 640, im.closest('.vwimg').style.maxWidth ? parseFloat(im.closest('.vwimg').style.maxWidth) : 640) * (devicePixelRatio || 1)), fk = `${p.img.length}:${p.img.slice(-40)}:${tw}`, fit = fitted.get(fk);
+    if (fit) im.src = fit; else if (tw < p.w) shrinkImg(p.img, tw, (tw * p.h) / p.w).then((u) => { if (!u) return; fitted.set(fk, u); if (im.isConnected && !im.closest('.vwimg').style.width) im.src = u; });
+    $('#vwFull')?.addEventListener('click', () => { const v = $('#vwBody .vwimg'), on = !v.style.width; v.dataset.mw ??= v.style.maxWidth; v.style.width = on ? `${p.w}px` : ''; v.style.maxWidth = on ? 'none' : v.dataset.mw; im.src = on ? p.img : fitted.get(fk) ?? p.img; $('#vwFull').textContent = on ? 'Fit to the window' : 'Show every pixel'; });
+  }
   if (p.raw) wireEds(key, it, p);
   if (p.spots) wireRef(p);
-  $('#vwDown').href = p.img; $('#vwDown').download = `particle-detective-${key}-${p.name}-${it.t.slice(0, 19).replace(/[:T]/g, '-')}.${p.img.startsWith('data:image/png') ? 'png' : 'jpg'}`;
+  $('#vwDown').href = p.img; $('#vwDown').download = `particle-detective-${key}-${p.name}-${it.t.slice(0, 19).replace(/[:T]/g, '-')}.${p.img.startsWith('data:image/png') ? 'png' : p.img.startsWith('data:image/webp') ? 'webp' : 'jpg'}`;
   $('#vwMoveNo').value = ''; $('#viewModal').hidden = false;
 }
 $('#vwClose').onclick = () => { $('#viewModal').hidden = true; };
