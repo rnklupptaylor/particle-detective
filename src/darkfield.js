@@ -53,7 +53,7 @@ function dfPsf(d, lam, c, x0, y0) {
 function rng(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
 const gauss = (r) => Math.sqrt(-2 * Math.log(r() || 1e-12)) * Math.cos(2 * Math.PI * r());
 // record the hyperspectral cube: counts per pixel and band, then corrected with the white reference (counts / lamp)
-async function dfRecord(no, exp) {
+async function dfRecord(no, exp, ideal) {
   const d = await dfData(), row = d.rows[no]; if (row == null) throw new Error(`no darkfield data for particle ${no}`);
   const n = DFX.npx, N = n * n, nl = d.nl, cube = new Float32Array(nl * N);
   // what lies around the particle on the coverslip: the same for every recording of this particle
@@ -61,9 +61,17 @@ async function dfRecord(no, exp) {
   for (let b = 0; b < 40; b++) { const x = R() * n, y = R() * n, a = gauss(R) * 0.06, s = 2 + R() * 4; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) rough[j * n + i] += a * Math.exp(-((i - x) ** 2 + (j - y) ** 2) / (2 * s * s)); }
   const dust = []; for (let q = 0; q < 4 + Math.floor(R() * 6); q++) { let x, y; do { x = (R() - 0.5) * n * DFX.px * 0.95; y = (R() - 0.5) * n * DFX.px * 0.95; } while (Math.hypot(x, y) < 600); dust.push({ x, y, s: Math.exp(gauss(R) * 1.2) * 0.6 }); }
   const iso = [0.5, 0.5, 0, 0, 0, 0];
+  // idealised (as in textbook figures): a perfectly clean coverslip, no background and no dust, and the exposure set so
+  // that the particle's brightest pixel and band get 3000 electrons, however faint the particle is
+  let auto = 1;
+  if (ideal) {
+    dust.length = 0; rough.fill(0); let m = 0;
+    for (let l = 0; l < nl; l += 4) { const o = (row * nl + l) * 6, c = [0, 1, 2, 3, 4, 5].map((t) => d.C[o + t] / 127); m = Math.max(m, d.F0 * d.lamp[l] * d.qe[l] * exp * d.S[row * nl + l] * dfPsf(d, d.lam[l], c, 0, 0).peak); }
+    auto = 3000 / (m || 1);
+  }
   for (let l = 0; l < nl; l++) {
-    const lam = d.lam[l], K = d.F0 * d.lamp[l] * d.qe[l] * exp, o = (row * nl + l) * 6, c = [0, 1, 2, 3, 4, 5].map((t) => d.C[o + t] / 127);
-    const P = dfPsf(d, lam, c, 0, 0).img, S = d.S[row * nl + l], bg = d.bg[l];
+    const lam = d.lam[l], K = d.F0 * d.lamp[l] * d.qe[l] * exp * auto, o = (row * nl + l) * 6, c = [0, 1, 2, 3, 4, 5].map((t) => d.C[o + t] / 127);
+    const P = dfPsf(d, lam, c, 0, 0).img, S = d.S[row * nl + l], bg = ideal ? 0 : d.bg[l];
     const dimg = new Float32Array(N);
     for (const q of dust) { const p = dfPsf(d, lam, iso, q.x, q.y).img, sd = q.s * bg / d.fpk; for (let i = 0; i < N; i++) dimg[i] += sd * p[i]; }
     for (let i = 0; i < N; i++) {
@@ -71,7 +79,7 @@ async function dfRecord(no, exp) {
       cube[l * N + i] = (poisson(e) + DFX.read * gauss(Math.random)) / K;
     }
   }
-  return { no, exp, cube, n, nl, lam: d.lam, t: new Date().toISOString() };
+  return { no, exp, ideal, cube, n, nl, lam: d.lam, t: new Date().toISOString() };
 }
 function dfImage(rec) {
   const d = DFD, n = rec.n, N = n * n, rgb = new Float32Array(N * 3), Y = new Float32Array(N);
@@ -101,15 +109,16 @@ function dfPlot(sp, sub, title) {
   const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
   const lam = DFD.lam, v = sub ? sp.v.map((y, i) => y - sp.bg[i]) : sp.v, all = sub ? v : [...v, ...sp.bg];
   let lo = Math.min(0, ...all), hi = Math.max(...all); if (hi <= lo) hi = lo + 1; hi += (hi - lo) * 0.05;
+  const ex = Math.floor(Math.log10(Math.max(Math.abs(lo), hi))), sc = ex < -2 || ex > 3 ? 10 ** -ex : 1, sup = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' }, unitTxt = sc === 1 ? '' : ` (× 10${String(ex).split('').map((ch) => sup[ch]).join('')})`;
   const X = (l) => L + ((l - 400) / 600) * (W - L - R), Yp = (y) => H - B - ((y - lo) / (hi - lo)) * (H - T - B);
   c.strokeStyle = '#999'; c.lineWidth = 1; c.beginPath(); c.moveTo(L, T); c.lineTo(L, H - B); c.lineTo(W - R, H - B); c.stroke();
   if (lo < 0) { c.strokeStyle = '#ddd'; c.beginPath(); c.moveTo(L, Yp(0)); c.lineTo(W - R, Yp(0)); c.stroke(); }
   c.fillStyle = '#333'; c.font = '12px system-ui,sans-serif'; c.textAlign = 'center';
   for (let l = 400; l <= 1000; l += 100) { c.strokeStyle = '#999'; c.beginPath(); c.moveTo(X(l), H - B); c.lineTo(X(l), H - B + 4); c.stroke(); c.fillText(l, X(l), H - B + 16); }
   c.fillText('Wavelength (nm)', (L + W - R) / 2, H - 4); c.textAlign = 'left'; c.fillText(title, L + 4, 14);
-  c.save(); c.translate(14, (T + H - B) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText(sub ? 'Scattering minus background' : 'Scattering (white-reference corrected)', 0, 0); c.restore();
+  c.save(); c.translate(14, (T + H - B) / 2); c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.fillText((sub ? 'Scattering minus background' : 'Scattering (white-ref. corrected)') + unitTxt, 0, 0); c.restore();
   const st = niceStep(hi - lo, 5); c.textAlign = 'right';
-  for (let y = Math.ceil(lo / st) * st; y <= hi; y += st) c.fillText(+y.toPrecision(3) + '', L - 4, Yp(y) + 4);
+  for (let y = Math.ceil(lo / st) * st; y <= hi; y += st) c.fillText(+(y * sc).toPrecision(3) + '', L - 4, Yp(y) + 4);
   const line = (a, col, dash) => { c.strokeStyle = col; c.setLineDash(dash); c.lineWidth = 1.3; c.beginPath(); a.forEach((y, i) => (i ? c.lineTo(X(lam[i]), Yp(y)) : c.moveTo(X(lam[i]), Yp(y)))); c.stroke(); c.setLineDash([]); };
   if (!sub) line(sp.bg, '#7a8796', [5, 4]);
   line(v, '#1c2430', []);
@@ -123,7 +132,7 @@ function dfOpen(no) {
   $('#dfRec').onclick = async () => {
     DFX.exp = +$('#dfExp').value; $('#dfMsg').textContent = 'Scanning the spectrometer slit across the field of view...'; $('#dfRec').disabled = true;
     try {
-      await new Promise((r) => setTimeout(r, 30)); dfCur = await dfRecord(no, DFX.exp); dfCur.cv = dfImage(dfCur); dfCur.pt = null;
+      await new Promise((r) => setTimeout(r, 30)); DFX.ideal = $('#dfIdeal').checked; dfCur = await dfRecord(no, DFX.exp, DFX.ideal); dfCur.cv = dfImage(dfCur); dfCur.pt = null;
       dfShow(); $('#dfMsg').textContent = 'Click a point in the image to see the spectrum of the light it scatters.'; $('#dfAdd').disabled = false;
     } catch (e) { $('#dfMsg').textContent = 'Could not record: ' + e.message; }
     $('#dfRec').disabled = false;
@@ -148,7 +157,7 @@ function dfSpecShow() {
   const r = dfCur; if (!r?.pt) return;
   const avg = $('#dfAvg')?.checked ?? true, sub = $('#dfSub')?.checked ?? false, sp = dfSpec(r, r.pt[0], r.pt[1], avg);
   const x = ((r.pt[0] - r.n / 2 + 0.5) * DFX.px) / 1000, y = ((r.pt[1] - r.n / 2 + 0.5) * DFX.px) / 1000;
-  r.title = `${avg ? '3 × 3 pixels' : '1 pixel'} at x = ${x.toFixed(2)} µm, y = ${y.toFixed(2)} µm from the middle, exposure ${r.exp} s`;
+  r.title = `${avg ? '3 × 3 pixels' : '1 pixel'} at x = ${x.toFixed(2)} µm, y = ${y.toFixed(2)} µm from the middle, ${r.ideal ? 'idealised (clean coverslip, auto-exposed)' : `exposure ${r.exp} s`}`;
   r.sp = sp; r.plot = dfPlot(sp, sub, r.title);
   $('#dfSpecBox').innerHTML = `<div class="dfspec"></div><div class="row"><label class="multi"><input type="checkbox" id="dfAvg" ${avg ? 'checked' : ''}> Average 3 × 3 pixels</label><label class="multi"><input type="checkbox" id="dfSub" ${sub ? 'checked' : ''}> Subtract the background</label></div>
     <p class="hint">Black: the light scattered at the point you clicked, divided by the lamp spectrum (white reference). Dashed: the background, taken from the edges of the image. A particle shows up as the difference between the two.</p>`;
@@ -160,7 +169,7 @@ async function dfToNotebook() {
   const big = document.createElement('canvas'); big.width = big.height = r.n * 4; const c = big.getContext('2d'); c.imageSmoothingEnabled = false; c.drawImage(r.cv, 0, 0, big.width, big.height);
   const panels = [{ name: 'darkfield', label: 'Darkfield image (true colour)', img: encode(big, 0.92), w: big.width, h: big.height, px_nm: DFX.px / 4 }];
   if (r.plot) panels.push({ name: 'dfspectrum', label: 'Darkfield spectrum', img: r.plot.toDataURL('image/png'), w: 640, h: 260, spec: true, dfspec: Array.from(r.sp.v, (y) => +y.toPrecision(4)), dfbg: Array.from(r.sp.bg, (y) => +y.toPrecision(4)), lam0: DFD.lam0, dl: DFD.dl, where: r.title });
-  const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: new Date().toISOString(), from: 'darkfield', mode: 'dfhs', exp: r.exp, panels };
+  const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: new Date().toISOString(), from: 'darkfield', mode: 'dfhs', exp: r.exp, ideal: !!r.ideal, panels };
   nbOf(r.no).items.push(item); dirty = true; paint(); refreshNotebook();
   Promise.all(panels.map(async (p) => { if (!p.spec) { const t = await thumbOf(p); if (t) p.th = t; } })).then(() => { dirty = true; refreshNotebook(); });
   $('#dfMsg').textContent = `Added to the notebook of particle ${r.no}${r.plot ? ' (image and spectrum)' : ' (image; click a point to add a spectrum too)'}. Remember to Save.`;
