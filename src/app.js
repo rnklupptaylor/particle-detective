@@ -442,6 +442,13 @@ import temview as tv
 from pyodide.ffi import to_js, create_proxy
 
 tem = tv.connect()
+
+# TEM-view's tab has no icon: give it one (a microscope) and a title, so that students find it among their tabs
+js.document.title = "TEM-view: the microscope of Particle Detective"
+_icon = js.document.querySelector("link[rel~='icon']") or js.document.createElement("link")
+_icon.rel = "icon"
+_icon.href = "data:image/svg+xml," + js.encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔬</text></svg>")
+js.document.head.appendChild(_icon)
 state = {"busy": False, "linked": False}
 
 def post(o):
@@ -592,7 +599,12 @@ def on_message(e):
     js.fauPD = e.source
     if not state["linked"]:
         state["linked"] = True
-        print("Connected to Particle Detective. Go back to its tab: this window can stay as it is.")
+        print("Connected to Particle Detective. This window closes by itself: go back to the Particle Detective tab.")
+        def _close(*a):
+            b = js.document.querySelector("#ide [data-a=close]")
+            if b:
+                b.click()  # the Python window is no longer needed; the connection stays
+        js.setTimeout(create_proxy(_close), 2500)
     if kind == "ping":
         post({"app": "particle-detective", "kind": "pong", "letter": str(getattr(js, "fauLetter", "")), "busy": state["busy"]})
     elif kind == "cmd":
@@ -660,7 +672,21 @@ function onHello() {
   tv.ok = true; tvBadge(); $('#tvModal').hidden = true;
   if (tv.pending) { const c = tv.pending; tv.pending = null; tvSend(c); } else tvStatus('TEM-view is connected. Every TEM-view button in Particle Detective now works by itself.', 'ok');
 }
-const tvGo = (target, task) => { if (!tv.ok || !tv.win || tv.win.closed) return openTemview(target, task); tvSend(cmdFor(target, task)); };
+const tvGo = (target, task) => {
+  if (!tv.ok || !tv.win || tv.win.closed) return openTemview(target, task);
+  tvSend(cmdFor(target, task));
+  if (task === 'find' || task === 'letter') toTemview();
+};
+// Find particle and the letters are for using the microscope yourself: bring the TEM-view tab to the front. Browsers
+// allow this only sometimes; if this page is still showing a moment later, say where TEM-view is.
+function toTemview() {
+  try { window.open('', 'temview')?.focus(); } catch { /* not allowed */ }
+  setTimeout(() => {
+    if (document.visibilityState === 'hidden') return;
+    const b = $('#goto'); if (b) { b.classList.add('go'); b.textContent = '→ Now switch to the TEM-view tab (🔬)'; setTimeout(() => { if (b.isConnected) { b.classList.remove('go'); b.textContent = 'Find particle in TEM-view'; } }, 8000); }
+    note('TEM-view is moving to the particle: switch to the TEM-view tab (🔬 icon) at the top of the window.');
+  }, 600);
+}
 window.addEventListener('message', (e) => {
   if (e.origin !== TV_ORIGIN || e.data?.app !== 'particle-detective') return;
   const d = e.data;
