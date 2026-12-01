@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Particle Detective: course overview</title>
+<meta name="robots" content="noindex">
+<style>/*CSS*/
+.wrap{max-width:1200px;margin:0 auto;padding:16px;width:100%}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:28px;text-align:center;background:var(--panel);margin:12px 0}
+.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.cls td,.cls th{white-space:nowrap}
+.cls th{cursor:pointer;user-select:none}
+.cls tr.st td{cursor:pointer}
+.cls tr.st:hover td{background:var(--accent-soft)}
+.bar0{display:inline-block;height:10px;background:var(--star);border-radius:3px;vertical-align:middle}
+.flag{color:var(--bad);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:3px;margin:8px 0}
+.grid span{font-size:11px;text-align:center;border-radius:4px;padding:3px 0;border:1px solid var(--line)}
+.s0{background:var(--panel)}.s1{background:var(--p1)}.s2{background:var(--p2)}.s3{background:var(--p3)}.s4{background:var(--p4);color:#fff}
+.kpis{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0;color:var(--muted)}
+.kpis b{color:var(--ink);font-size:20px;display:block}
+</style>
+</head>
+<body>
+<header class="top"><div class="brand"><div>Particle Detective<br><small>Course overview</small></div></div><span class="sp"></span>
+  <div class="tools"><button id="csv" disabled>Download table (CSV)</button><button id="clear" disabled>Clear</button></div></header>
+<div class="wrap">
+  <p>Download the students' files from the StudOn exercise (StudOn can download all submissions as one zip; unpack it), then drop the files here or choose them. Everything stays in this browser: nothing is uploaded anywhere.</p>
+  <div class="drop" id="drop">Drop status files (particle-detective-status-….json) or progress files here<br><br><button class="primary" id="pick">Choose files</button><input type="file" id="files" accept=".json,application/json" multiple hidden></div>
+  <div id="out"></div>
+  <div id="detail"></div>
+</div>
+<footer>Particle Detective · course overview. Stars are re-checked from each file's answers, so a file cannot claim stars it has not earned.</footer>
+<script>window.SPECIMEN = /*DATA*/;</script>
+<script>/*JS*/</script>
+</body>
+</html>

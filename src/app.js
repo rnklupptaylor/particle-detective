@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.4', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.5', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -534,7 +534,7 @@ $$('[data-letter]').forEach((b) => { b.onclick = () => openTemview(b.dataset.let
 function snapshot() { return JSON.stringify({ ...S, name: $('#student').value.trim(), saved: new Date().toISOString() }); }
 function saveLocal() { try { localStorage.setItem(APP.key, snapshot()); dirty = false; note('Saved in this browser.'); renderStart(); } catch { note(Object.values(S.nb || {}).some((x) => x.items.length) ? 'This browser has no room left for your images. Use Download file instead: it keeps everything.' : 'This browser does not allow saving. Download a progress file instead.'); } }
 function download() {
-  const name = $('#student').value.trim().replace(/[^\p{L}\p{N}_-]+/gu, '-') || 'student';
+  const name = fileName($('#student').value) || 'student';
   const b = new Blob([snapshot()], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
   a.href = u; a.download = `particle-detective-${name}-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
   dirty = false; note('Progress file downloaded. Keep it to continue later on any computer.');
@@ -549,6 +549,20 @@ async function load(text, from) {
 function note(t) { const n = $('#note'); n.textContent = t; n.hidden = false; clearTimeout(note.t); note.t = setTimeout(() => { n.hidden = true; }, 4000); }
 const savedLocal = () => { try { return localStorage.getItem(APP.key); } catch { return null; } };
 $('#btnSave').onclick = saveLocal; $('#btnDown').onclick = download;
+const fileName = (t) => t.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+function share() { // a small status file to upload to StudOn: answers and attempts, no notebook
+  const name = $('#student').value.trim();
+  if (!name) { note('Type your name first (top right), so that your StudOn file shows whose work it is.'); $('#student').focus(); return; }
+  const recs = Object.fromEntries(Object.entries(S.recs).filter(([, r]) => r && (r.el || STEPS.some((s) => r.att?.[s]))));
+  const stars = [...P.keys()].reduce((a, n) => a + starsOf(n), 0), solved = [...P.keys()].filter((n) => starsOf(n) === 4).length;
+  const d = { app: APP.key, kind: 'status', version: APP.version, name, started: S.started, saved: new Date().toISOString(), stars, solved, recs };
+  const fn = `particle-detective-status-${fileName(name)}-${new Date().toISOString().slice(0, 10)}.json`;
+  const b = new Blob([JSON.stringify(d)], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
+  a.href = u; a.download = fn; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
+  $('#shareTxt').innerHTML = `Your status file has been downloaded: <b>${stars}</b> stars, <b>${solved}</b> of ${P.size} particles solved.`;
+  $('#shareFile').textContent = fn; $('#shareModal').hidden = false;
+}
+$('#btnShare').onclick = share; $('#shareClose').onclick = () => { $('#shareModal').hidden = true; };
 $('#btnOpen').onclick = () => $('#fileIn').click();
 $('#fileIn').onchange = async (e) => { const f = e.target.files[0]; if (f && (await load(await f.text(), f.name))) $('#startModal').hidden = true; e.target.value = ''; };
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
