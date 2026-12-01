@@ -549,7 +549,8 @@ async function load(text, from) {
 function note(t) { const n = $('#note'); n.textContent = t; n.hidden = false; clearTimeout(note.t); note.t = setTimeout(() => { n.hidden = true; }, 4000); }
 const savedLocal = () => { try { return localStorage.getItem(APP.key); } catch { return null; } };
 $('#btnSave').onclick = saveLocal; $('#btnDown').onclick = download;
-const idmOk = (t) => /^[a-z]{2}\d{2}$/.test(t);
+const idmOk = (t) => /^[a-z]{2}\d{2}$/.test(t) || (/^[a-z0-9_-]{3,20}$/.test(t) && !/^[a-z]{2}\d{2}[a-z]{4}$/.test(t)); // IdM code, or a nickname (not a full IdM ID)
+const IDM_MSG = 'FAU students: type the first four of the eight characters of your IdM ID (two letters and two digits, for example ab12). Not at FAU: type a nickname of 3 to 20 letters or digits, not your real name.';
 const idmOf = (t) => String(t ?? '').trim().toLowerCase();
 const fileName = (t) => t.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
 const COURSE_LINK = (new URLSearchParams(location.search).get('course') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -568,7 +569,7 @@ async function sendShare() {
   const code = $('#shCode').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), nick = idmOf($('#shNick').value);
   const msg = (t, ok) => { $('#shMsg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${t}</div>`; };
   if (!code) return msg('Type the course code.');
-  if (!idmOk(nick)) return msg('Type the first four characters of your FAU IdM ID: two letters and two digits, for example ab12.');
+  if (!idmOk(nick)) return msg(IDM_MSG);
   S.name = nick; $('#student').value = nick;
   S.share = { token: S.share?.token ?? [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), code, nick }; dirty = true;
   $('#shSend').disabled = true; msg('Sending…', true);
@@ -582,7 +583,7 @@ async function sendShare() {
 }
 function shareFile() {
   const name = idmOf($('#shNick').value);
-  if (!idmOk(name)) { $('#shFileMsg').innerHTML = '<div class="msg bad">Type the first four characters of your FAU IdM ID above first.</div>'; $('#shNick').focus(); return; }
+  if (!idmOk(name)) { $('#shFileMsg').innerHTML = `<div class="msg bad">${IDM_MSG}</div>`; $('#shNick').focus(); return; }
   const d = statusData(name), fn = `particle-detective-status-${fileName(name)}-${new Date().toISOString().slice(0, 10)}.json`;
   const b = new Blob([JSON.stringify(d)], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
   a.href = u; a.download = fn; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
@@ -599,7 +600,7 @@ function renderStart() {
   try { const d = JSON.parse(s); when = `${d.name ? d.name + ', ' : ''}saved ${new Date(d.saved).toLocaleString()}`; } catch { /* nothing saved */ }
   $('#stContinue').hidden = !s; $('#stContinue').textContent = `Continue my saved work (${when})`;
 }
-$('#stNew').onclick = () => { const id = idmOf($('#stName').value); if (!idmOk(id)) { $('#stMsg').innerHTML = '<p class="msg bad">Type the first four characters of your FAU IdM ID: two letters and two digits, for example ab12.</p>'; $('#stName').focus(); return; } S = fresh(); S.name = id; $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
+$('#stNew').onclick = () => { const id = idmOf($('#stName').value); if (!idmOk(id)) { $('#stMsg').innerHTML = `<p class="msg bad">${IDM_MSG}</p>`; $('#stName').focus(); return; } S = fresh(); S.name = id; $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
 $('#stContinue').onclick = async () => { if (await load(savedLocal(), 'this browser')) $('#startModal').hidden = true; };
 $('#stOpen').onclick = () => $('#fileIn').click();
 $('#student').addEventListener('input', () => { S.name = $('#student').value.trim(); dirty = true; });

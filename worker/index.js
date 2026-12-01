@@ -40,7 +40,7 @@ async function api(req, env, path) {
   // a student sends a status: { code, nick, token, data }
   if (path === '/api/status' && req.method === 'POST') {
     const b = await body(req), code = normCode(b.code), nick = normNick(b.nick), token = String(b.token ?? '');
-    if (!nick) return err('Type the first four characters of your FAU IdM ID.');
+    if (!nick) return err('Type the first four characters of your FAU IdM ID, or a nickname.');
     if (token.length < 16) return err('Bad request.');
     if (!b.data || b.data.app !== 'fau-particle-detective' || typeof b.data.recs !== 'object') return err('This is not a Particle Detective status.');
     const c = await course(db, code); if (!c) return err(`There is no course with the code ${code || '(empty)'}. Check the code.`, 404);
