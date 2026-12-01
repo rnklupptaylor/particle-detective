@@ -25,9 +25,8 @@ async function course(db, code, key) {
 }
 
 // An email to the app's owner when a course is set up. Only when the Worker has the secrets RESEND_KEY (a Resend API
-// key) and NOTIFY_TO (the address of that Resend account); without them nothing is sent. The email holds the organiser link
-// (with the course key), so NOTIFY_TO must be the app owner's own address.
-async function notify(env, code, key, title, origin) {
+// key) and NOTIFY_TO (the address of that Resend account); without them nothing is sent. The email holds the course key, so NOTIFY_TO must be the app owner's own address.
+async function notify(env, code, key, title) {
   if (!env.RESEND_KEY || !env.NOTIFY_TO) return;
   try {
     await fetch('https://api.resend.com/emails', {
@@ -36,7 +35,11 @@ async function notify(env, code, key, title, origin) {
       body: JSON.stringify({
         from: 'Particle Detective <onboarding@resend.dev>', to: [env.NOTIFY_TO],
         subject: `New Particle Detective course: ${title}`,
-        text: `A course was set up in Particle Detective.\n\nTitle: ${title}\nCourse code: ${code}\nLink for students: ${origin}/?course=${code}\nLink to open the course and see the students' progress (keep it private, it contains the course key): ${origin}/course.html#${code}.${key}\nTime: ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC\n`,
+        // No web addresses in the text: FAU's mail server rejected the version with links to workers.dev.
+        text: `A course was set up in Particle Detective.\n\nTitle: ${title}\nCourse code: ${code}\nCourse key: ${key}\n` +
+          `Time: ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC\n\n` +
+          `To see the students' progress again, open the course page of Particle Detective and type the code and key under "Or open a course". ` +
+          `Keep the key private. Students only need the code: they type it under Share.\n`,
       }),
     });
   } catch { /* an email that fails must not stop the course */ }
@@ -50,7 +53,7 @@ async function api(req, env, path, ctx) {
     if (!title) return err('A course needs a title.');
     for (let i = 0; i < 5; i++) {
       const code = rnd(6, CODE_ABC), key = rnd(24, 'abcdefghijkmnopqrstuvwxyz23456789');
-      try { await db.prepare('INSERT INTO courses (code, title, key_hash, created) VALUES (?, ?, ?, ?)').bind(code, title, await sha(key), new Date().toISOString()).run(); ctx?.waitUntil(notify(env, code, key, title, new URL(req.url).origin)); return json({ code, key, title }); }
+      try { await db.prepare('INSERT INTO courses (code, title, key_hash, created) VALUES (?, ?, ?, ?)').bind(code, title, await sha(key), new Date().toISOString()).run(); ctx?.waitUntil(notify(env, code, key, title)); return json({ code, key, title }); }
       catch { /* code taken: try another */ }
     }
     return err('Could not create a course. Try again.', 500);
