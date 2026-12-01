@@ -254,7 +254,7 @@ function renderPanel() {
        <p class="hint">TEM-view loads letter ${P.get(nos[0]).L} and centres this particle. Then use the microscope yourself. <b>Keep what TEM-view shows</b> puts the current image, pattern or spectrum into the notebook of the particle in the middle of the field of view.</p>
        <h3>Non-TEM measurements</h3>
        <div class="row"><button id="dfhs">Dark field hyperspectral image (light microscopy)</button></div>
-       <p class="hint">A light microscope sees this particle on its own, in glycerol on a glass coverslip. Click a point in the image to get the spectrum of the light it scatters.</p>
+       <p class="hint">A light microscope sees this particle on its own, in glycerol on a glass coverslip (idealised). Click a point in the image to get the spectrum of the light it scatters.</p>
        <div id="tvStatus" hidden></div></section>
        <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
        <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">${flash?.top ? flash.html : ''}`

@@ -124,19 +124,16 @@ function dfPlot(sp, sub, title) {
   line(v, '#1c2430', []);
   return cv;
 }
-function dfOpen(no) {
+function dfOpen(no) { // idealised view only (Robin, 1 Dec 2026), recorded as soon as the box opens
   $('#dfTitle').textContent = `Darkfield hyperspectral image: particle ${no} on its own`;
-  $('#dfModal').hidden = false; $('#dfMsg').textContent = ''; dfCur = null;
-  $('#dfExp').innerHTML = DFX.exps.map((e) => `<option value="${e}" ${e === DFX.exp ? 'selected' : ''}>${e} s</option>`).join('');
-  $('#dfView').innerHTML = '<p class="hint">Press <b>Record</b>.</p>'; $('#dfSpecBox').innerHTML = ''; $('#dfAdd').disabled = true;
-  $('#dfRec').onclick = async () => {
-    DFX.exp = +$('#dfExp').value; $('#dfMsg').textContent = 'Scanning the spectrometer slit across the field of view...'; $('#dfRec').disabled = true;
+  $('#dfModal').hidden = false; dfCur = null; $('#dfAdd').disabled = true; $('#dfSpecBox').innerHTML = '';
+  $('#dfView').innerHTML = '<p class="hint">Recording...</p>'; $('#dfMsg').textContent = '';
+  setTimeout(async () => {
     try {
-      await new Promise((r) => setTimeout(r, 30)); DFX.ideal = $('#dfIdeal').checked; dfCur = await dfRecord(no, DFX.exp, DFX.ideal); dfCur.cv = dfImage(dfCur); dfCur.pt = null;
+      dfCur = await dfRecord(no, DFX.exp, true); dfCur.cv = dfImage(dfCur); dfCur.pt = null;
       dfShow(); $('#dfMsg').textContent = 'Click a point in the image to see the spectrum of the light it scatters.'; $('#dfAdd').disabled = false;
     } catch (e) { $('#dfMsg').textContent = 'Could not record: ' + e.message; }
-    $('#dfRec').disabled = false;
-  };
+  }, 30);
   $('#dfAdd').onclick = () => dfToNotebook();
 }
 function dfShow() {
@@ -157,7 +154,7 @@ function dfSpecShow() {
   const r = dfCur; if (!r?.pt) return;
   const avg = $('#dfAvg')?.checked ?? true, sub = $('#dfSub')?.checked ?? false, sp = dfSpec(r, r.pt[0], r.pt[1], avg);
   const x = ((r.pt[0] - r.n / 2 + 0.5) * DFX.px) / 1000, y = ((r.pt[1] - r.n / 2 + 0.5) * DFX.px) / 1000;
-  r.title = `${avg ? '3 × 3 pixels' : '1 pixel'} at x = ${x.toFixed(2)} µm, y = ${y.toFixed(2)} µm from the middle, ${r.ideal ? 'idealised (clean coverslip, auto-exposed)' : `exposure ${r.exp} s`}`;
+  r.title = `${avg ? '3 × 3 pixels' : '1 pixel'} at x = ${x.toFixed(2)} µm, y = ${y.toFixed(2)} µm from the middle`;
   r.sp = sp; r.plot = dfPlot(sp, sub, r.title);
   $('#dfSpecBox').innerHTML = `<div class="dfspec"></div><div class="row"><label class="multi"><input type="checkbox" id="dfAvg" ${avg ? 'checked' : ''}> Average 3 × 3 pixels</label><label class="multi"><input type="checkbox" id="dfSub" ${sub ? 'checked' : ''}> Subtract the background</label></div>
     <p class="hint">Black: the light scattered at the point you clicked, divided by the lamp spectrum (white reference). Dashed: the background, taken from the edges of the image. A particle shows up as the difference between the two.</p>`;

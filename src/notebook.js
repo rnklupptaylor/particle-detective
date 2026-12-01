@@ -203,7 +203,7 @@ async function addFiles(key, files) {
 const fmtT = (t) => new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
 function itemHead(it) {
   if (it.from === 'upload') return `Added from a file · ${fmtT(it.t)}`;
-  if (it.from === 'darkfield') return `Light microscope · darkfield hyperspectral, particle on its own in glycerol on glass · ${it.ideal ? 'idealised: no background, auto-exposed' : `exposure ${it.exp} s`} · ${fmtT(it.t)}`;
+  if (it.from === 'darkfield') return `Light microscope · darkfield hyperspectral, particle on its own in glycerol on glass · ${it.ideal === false ? `exposure ${it.exp} s` : 'idealised: clean coverslip, auto-exposed'} · ${fmtT(it.t)}`;
   const bits = [MODE_NAME[it.mode] ?? it.mode, it.clarity === 'real' ? 'realistic' : it.clarity === 'edu' ? 'educational clarity' : null,
     it.fov_nm ? `field of view ${+(+it.fov_nm).toFixed(1)} nm` : null, it.kV ? `${it.kV} kV` : null, fmtT(it.t)];
   return 'TEM-view · ' + bits.filter(Boolean).join(' · ');
