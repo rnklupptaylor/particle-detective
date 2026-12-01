@@ -24,7 +24,24 @@ async function course(db, code, key) {
   return c;
 }
 
-async function api(req, env, path) {
+// An email to the app's owner when a course is set up. Only when the Worker has the secrets RESEND_KEY (a Resend API
+// key) and NOTIFY_TO (the address of that Resend account); without them nothing is sent. The key is never in the email.
+async function notify(env, code, title) {
+  if (!env.RESEND_KEY || !env.NOTIFY_TO) return;
+  try {
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + env.RESEND_KEY, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from: 'Particle Detective <onboarding@resend.dev>', to: [env.NOTIFY_TO],
+        subject: `New Particle Detective course: ${title}`,
+        text: `A course was set up in Particle Detective.\n\nTitle: ${title}\nCourse code: ${code}\nTime: ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC\n`,
+      }),
+    });
+  } catch { /* an email that fails must not stop the course */ }
+}
+
+async function api(req, env, path, ctx) {
   const db = env.DB; await init(db);
   // create a course: { title } -> { code, key }
   if (path === '/api/course' && req.method === 'POST') {
@@ -32,7 +49,7 @@ async function api(req, env, path) {
     if (!title) return err('A course needs a title.');
     for (let i = 0; i < 5; i++) {
       const code = rnd(6, CODE_ABC), key = rnd(24, 'abcdefghijkmnopqrstuvwxyz23456789');
-      try { await db.prepare('INSERT INTO courses (code, title, key_hash, created) VALUES (?, ?, ?, ?)').bind(code, title, await sha(key), new Date().toISOString()).run(); return json({ code, key, title }); }
+      try { await db.prepare('INSERT INTO courses (code, title, key_hash, created) VALUES (?, ?, ?, ?)').bind(code, title, await sha(key), new Date().toISOString()).run(); ctx?.waitUntil(notify(env, code, title)); return json({ code, key, title }); }
       catch { /* code taken: try another */ }
     }
     return err('Could not create a course. Try again.', 500);
@@ -70,10 +87,10 @@ async function api(req, env, path) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
     if (path.startsWith('/api/')) {
-      try { return await api(req, env, path); } catch (e) { return err(e.message === 'too large' ? 'The status is too large.' : 'Bad request.', 400); }
+      try { return await api(req, env, path, ctx); } catch (e) { return err(e.message === 'too large' ? 'The status is too large.' : 'Bad request.', 400); }
     }
     return env.ASSETS.fetch(req);
   },
