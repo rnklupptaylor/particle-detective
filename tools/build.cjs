@@ -11,5 +11,7 @@ fs.writeFileSync(path.join(out, 'index.html'), html);
   fs.writeFileSync(path.join(out, 'course.html'), t);
 }
 for (const f of fs.readdirSync(path.join(root, 'xyz'))) if (f.endsWith('.xyz.gz')) fs.copyFileSync(path.join(root, 'xyz', f), path.join(out, 'xyz', f));
+fs.mkdirSync(path.join(out, 'img'), { recursive: true });
+for (const f of fs.readdirSync(path.join(root, 'src', 'img'))) fs.copyFileSync(path.join(root, 'src', 'img', f), path.join(out, 'img', f));
 fs.copyFileSync(path.join(root, '_headers'), path.join(out, '_headers'));
 console.log('build/index.html', (html.length / 1024).toFixed(0), 'kB');

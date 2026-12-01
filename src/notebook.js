@@ -122,7 +122,6 @@ function realMap(v, w, h, pxA) {
 
 // --- receiving from TEM-view
 function receive(d) {
-  if (!$('#startModal').hidden) return 'Particle Detective is waiting on its start page. Press Start there (or open your saved work), then press Run here again.';
   const L = 'FAU'.includes(d.letter) ? d.letter : null;
   if (!L) return 'This script does not belong to a letter of the FAU specimen.';
   const panels = (d.arrays || []).filter((a) => a.shape.length <= 2).map((a) => renderArray(a, d));
@@ -142,8 +141,7 @@ function receive(d) {
 }
 window.addEventListener('message', (e) => {
   if (e.origin !== TV_ORIGIN || e.data?.app !== 'particle-detective' || e.data.kind !== 'acq') return;
-  let text; try { text = receive(e.data); } catch (err) { text = 'Particle Detective could not read this: ' + err.message; }
-  e.source?.postMessage({ app: 'particle-detective', text }, e.origin);
+  try { receive(e.data); } catch (err) { note('Particle Detective could not read this: ' + err.message); }
 });
 
 // --- uploads (fallback: a picture saved from TEM-view or from anywhere else)

@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.8', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.9', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -246,11 +246,12 @@ function renderPanel() {
     ? `<h2>Particle ${nos[0]} <small class="sub">· letter ${P.get(nos[0]).L}</small> ${starStr(starsOf(nos[0]))}</h2>
        <p class="sub">Stage position in TEM-view (letter ${P.get(nos[0]).L}): x = ${P.get(nos[0]).s[0].toFixed(1)} nm, y = ${P.get(nos[0]).s[1].toFixed(1)} nm</p>
        <section class="meas"><h3>Manual measurements</h3>
-       <div class="row"><button id="goto">Find particle in TEM-view</button></div>
-       <p class="hint">A script that loads letter ${P.get(nos[0]).L}, centres this particle and leaves the microscope to you. Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again: it goes to this particle's notebook.</p>
+       <div class="row"><button id="goto">Find particle in TEM-view</button><button id="snap">Keep what TEM-view shows</button></div>
+       <p class="hint">TEM-view loads letter ${P.get(nos[0]).L} and centres this particle. Then use the microscope yourself. <b>Keep what TEM-view shows</b> puts the current image, pattern or spectrum into the notebook of the particle in the middle of the field of view.</p>
        <h3>Automated measurements</h3>
        <div class="row rec"><button data-task="tem">TEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button></div>
-       <p class="hint">Each button gives a script that centres the particle, records the measurement and sends it to the notebook below. Diffraction spots are measured, and EDS spectra can be quantified there.</p></section>
+       <p class="hint">TEM-view centres the particle, records the measurement and sends it to the notebook below. Diffraction spots are measured, and EDS spectra can be quantified there.</p>
+       <div id="tvStatus" hidden></div></section>
        <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
        <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">${flash?.top ? flash.html : ''}`
     : `<h2>${nos.length} particles selected</h2><p class="sub">${listNos(nos)}. Your answer is checked for each particle separately.</p>`;
@@ -270,7 +271,7 @@ function renderPanel() {
   wire(step, T); wireNotebook();
   $('#accNb')?.addEventListener('toggle', (e) => { accOpen.nb = e.target.open; });
   $('#accId')?.addEventListener('toggle', (e) => { accOpen.id = e.target.open; });
-  $$('#panel .meas [data-task]').forEach((b) => b.addEventListener('click', () => openTemview(nos[0], b.dataset.task)));
+  $$('#panel .meas [data-task]').forEach((b) => b.addEventListener('click', () => tvGo(nos[0], b.dataset.task)));
   $('#copyId')?.addEventListener('click', () => { copyMode = { from: nos[0], to: new Set() }; paint(); renderPanel(); });
 }
 function copyPanel() {
@@ -371,7 +372,8 @@ function ptable() {
   return h;
 }
 function wire(step, T) {
-  $('#goto')?.addEventListener('click', () => openTemview([...sel][0]));
+  $('#goto')?.addEventListener('click', () => tvGo([...sel][0], 'find'));
+  $('#snap')?.addEventListener('click', () => tvGo([...sel][0], 'snap'));
   $$('#ptable .el[data-s]').forEach((el) => el.addEventListener('click', (e) => {
     const s = el.dataset.s, add = e.ctrlKey || e.metaKey || e.shiftKey || multiOn();
     if (add) { draft.el.has(s) ? draft.el.delete(s) : draft.el.add(s); } else { const was = draft.el.size === 1 && draft.el.has(s); draft.el = new Set(was ? [] : [s]); }
@@ -425,116 +427,199 @@ function edsFov(p) { // EDS field of view: the particle and a little of its surr
   let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (let i = 0; i < p.p.length; i += 2) { x0 = Math.min(x0, p.p[i]); x1 = Math.max(x1, p.p[i]); y0 = Math.min(y0, p.p[i + 1]); y1 = Math.max(y1, p.p[i + 1]); }
   return Math.max(8, Math.min(12, Math.round(Math.max(x1 - x0, y1 - y0) * 1.25)));
 }
-function script(L, no, task = null) {
-  const p = no ? P.get(no) : null, token = Math.random().toString(36).slice(2, 10);
-  const head = task
-    ? `# Particle Detective: record the ${TASKS[task]} of particle ${no} (letter ${L})
-# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run. The result goes to the particle's notebook.`
-    : `# Particle Detective: the FAU logo specimen, letter ${L}${p ? `, particle ${no}` : ''}
-# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run.`;
-  return `${head}
-LETTER = "${L}"
-GOTO_NM = ${p ? `(${p.s[0].toFixed(1)}, ${p.s[1].toFixed(1)})  # stage position of particle ${no}, in nm` : 'None  # or a stage position (x, y) in nm'}
-URL = "${xyzBase()}FAU_big_${L}.xyz.gz"
+function script() {
+  const mb = JSON.stringify(XYZ_MB).replace(/"/g, "'");
+  return `# Particle Detective: connect TEM-view to Particle Detective (once per TEM-view session)
+# Paste this into TEM-view's Python window (Ctrl+A, then Ctrl+V) and press Run once.
+# Afterwards every button in Particle Detective works here by itself: nothing more to paste or run.
+XYZ = "${xyzBase()}"
 APP = "${location.origin}"
-${task ? `TASK = "${task}"
-PARTICLE = ${no}` : `TOKEN = "${token}"  # the first Run sets up the microscope; every later Run sends what it shows to Particle Detective`}
+XYZ_MB = ${mb}
 
-import js
+import js, asyncio
 import numpy as np
 import temview as tv
-from pyodide.ffi import to_js
+from pyodide.ffi import to_js, create_proxy
 
 tem = tv.connect()
+state = {"busy": False, "linked": False}
 
-async def load_letter():
-    if str(getattr(js, "fauLetter", "")) != LETTER:
-        print("Downloading the letter " + LETTER + " (${XYZ_MB[L]} MB) and loading its atoms. This can take a minute...")
+def post(o):
+    js.fauMsg = to_js(o, dict_converter=js.Object.fromEntries)
+    js.eval("window.fauPD && !window.fauPD.closed && window.fauPD.postMessage(window.fauMsg, '" + APP + "')")
+
+def status(text, id=None, done=False, error=False):
+    print(text)
+    post({"app": "particle-detective", "kind": "status", "id": id, "text": text, "done": done, "error": error})
+
+async def load_letter(L, id):
+    if str(getattr(js, "fauLetter", "")) != L:
+        status("Downloading the letter " + L + " (" + str(XYZ_MB[L]) + " MB) and loading its atoms. This can take a minute...", id)
         info = await js.eval("""(async () => {
-            const r = await fetch('""" + URL + """');
+            const r = await fetch('""" + XYZ + "FAU_big_" + L + """.xyz.gz');
             if (!r.ok) throw new Error('download failed (' + r.status + ')');
             const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
-            const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + LETTER + """.xyz' }));
+            const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + L + """.xyz' }));
             if (o.error) throw new Error(o.error);
             return o.json;
         })()""")
-        js.fauLetter = LETTER
+        js.fauLetter = L
         print(info)
 
-def goto():
+def goto(x, y):
     here = tem.move(0, 0)["stage_um"]
-    tem.move(GOTO_NM[0] - here[0] * 1000, GOTO_NM[1] - here[1] * 1000)
+    tem.move(x - here[0] * 1000, y - here[1] * 1000)
 
-async def send(acq, extra={}):
+async def send(acq, extra):
     st = acq.meta.get("state", {})
     arrays = [{"name": k, "shape": list(a.shape), "data": to_js(np.ascontiguousarray(a, dtype=np.float32).tobytes())}
               for k, a in acq.arrays.items() if k != "probe" and a.ndim <= 2 and a.size <= 1100000]
     cal = {k: v for k, v in acq.calibration.items() if isinstance(v, (int, float))}
-    msg = {"app": "particle-detective", "kind": "acq", "letter": LETTER, "mode": acq.meta.get("mode"), "clarity": st.get("clarity"),
-           "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10, "kV": st.get("kV"), "df": st.get("df"),
-           "sa_nm": st.get("sa"), "calibration": cal, "arrays": arrays, **extra}
-    js.fauMsg = to_js(msg, dict_converter=js.Object.fromEntries)
-    return await js.eval("""(async () => {
-        const op = window.opener, app = '""" + APP + """';
-        if (!op || op.closed) return 'Particle Detective is not connected. Open TEM-view with a button in Particle Detective (F, A or U), then run the script again.';
-        return await new Promise((done) => {
-            const t = setTimeout(() => { removeEventListener('message', h); done('No answer from Particle Detective. Is its tab still open?'); }, 5000);
-            function h(e) { if (e.origin !== app || !e.data || e.data.app !== 'particle-detective') return; clearTimeout(t); removeEventListener('message', h); done(e.data.text); }
-            addEventListener('message', h);
-            op.postMessage(window.fauMsg, app);
-        });
-    })()""")
+    post({"app": "particle-detective", "kind": "acq", "letter": str(getattr(js, "fauLetter", "")), "mode": acq.meta.get("mode"),
+          "clarity": st.get("clarity"), "fov_nm": st.get("fov"), "x_nm": st.get("cx", 0) / 10, "y_nm": st.get("cy", 0) / 10,
+          "kV": st.get("kV"), "df": st.get("df"), "sa_nm": st.get("sa"), "calibration": cal, "arrays": arrays, **extra})
 
-${task ? `await load_letter()
-tem.set(realistic=True)  # physically realistic: shot noise and real detectors
-goto()
-${task === 'tem' ? `tem.set(mode="tem", fov_nm=12)  # conventional TEM (bright field), 12 nm field of view
-acq = tem.acquire()
-extra = {}` : task === 'diff' ? `tem.set(mode="diff")  # selected-area diffraction: the selected area is centred on the particle
-acq = tem.acquire()
-print("Selected area: %.1f nm across (TEM-view's 'Selected area' slider). It should just cover the particle." % acq.meta.get("state", {}).get("sa", 0))
-extra = {}` : `tem.set(mode="eds", fov_nm=${edsFov(p)})  # the particle fills the field of view
-print("Recording an EDS spectrum for 50 s (1000 frames of 50 ms)...")
-acq = tem.acquire(1000)
-try:
-    fwhm = tem.analyze("fit_eds")["truth"]["fwhm_MnKa_eV"]  # the detector's resolution, as calibrated
-except Exception:
-    fwhm = 128
-extra = {"eds_fwhm_eV": fwhm}`}
-extra.update({"particle": PARTICLE, "task": TASK})
-print(await send(acq, extra))` : `if str(getattr(js, "fauToken", "")) == TOKEN:
-    print(await send(tem.acquire()))
-else:
-    await load_letter()
-    tem.set(mode="tem", realistic=True)  # conventional TEM (bright field), physically realistic: shot noise and real detectors
-    if GOTO_NM:
-        goto()
-        tem.set(fov_nm=30)
-        print("${p ? `Particle ${no}: t` : 'T'}he stage is now at x = %.1f nm, y = %.1f nm." % GOTO_NM)
-    js.fauToken = TOKEN
-    print("Ready. Press Run again whenever you want to send what TEM-view shows to Particle Detective.")`}
+NAMES = {"tem": "TEM image", "diff": "diffraction pattern", "eds": "EDS spectrum"}
+
+async def run(d):
+    id = d.get("id")
+    if state["busy"]:
+        status("TEM-view is still busy with the previous measurement. Try again in a moment.", id, True, True)
+        return
+    state["busy"] = True
+    try:
+        task, L, no = d.get("task"), d.get("letter"), d.get("particle")
+        if task == "snap":
+            if not getattr(js, "fauLetter", ""):
+                raise Exception("no letter is loaded yet")
+            await send(tem.acquire(), {"task": "snap", "id": id})
+            status("Sent what TEM-view shows to Particle Detective.", id, True)
+            return
+        await load_letter(L, id)
+        tem.set(realistic=True)  # physically realistic: shot noise and real detectors
+        if d.get("x") is not None:
+            goto(d["x"], d["y"])
+        if task == "letter":
+            tem.set(mode="tem", fov_nm=120)
+            status("Letter " + L + " is loaded. Move the stage to explore it: each letter is wider than the 120 nm field of view.", id, True)
+        elif task == "find":
+            tem.set(mode="tem", fov_nm=30)
+            status("Particle %s is in the middle of the field of view (stage x = %.1f nm, y = %.1f nm)." % (no, d["x"], d["y"]), id, True)
+        else:
+            status("Recording the " + NAMES[task] + " of particle " + str(no) + "...", id)
+            extra = {"particle": no, "task": task, "id": id}
+            if task == "tem":
+                tem.set(mode="tem", fov_nm=12)  # conventional TEM (bright field), 12 nm field of view
+                acq = tem.acquire()
+            elif task == "diff":
+                tem.set(mode="diff")  # selected-area diffraction: the selected area is centred on the particle
+                acq = tem.acquire()
+            else:
+                tem.set(mode="eds", fov_nm=d.get("fov", 10))  # the particle fills the field of view
+                acq = tem.acquire(1000)  # 50 s: 1000 frames of 50 ms
+                try:
+                    extra["eds_fwhm_eV"] = tem.analyze("fit_eds")["truth"]["fwhm_MnKa_eV"]  # the detector's resolution
+                except Exception:
+                    extra["eds_fwhm_eV"] = 128
+            await send(acq, extra)
+            status("Sent the " + NAMES[task] + " of particle " + str(no) + " to Particle Detective.", id, True)
+    except Exception as e:
+        status("TEM-view could not do this: " + str(e), id, True, True)
+    finally:
+        state["busy"] = False
+
+def on_message(e):
+    try:
+        d = e.data
+        if e.origin != APP or d is None or d.app != "particle-detective":
+            return
+        kind = d.kind
+    except Exception:
+        return
+    js.fauPD = e.source
+    if not state["linked"]:
+        state["linked"] = True
+        print("Connected to Particle Detective. Go back to its tab: this window can stay as it is.")
+    if kind == "ping":
+        post({"app": "particle-detective", "kind": "pong", "letter": str(getattr(js, "fauLetter", "")), "busy": state["busy"]})
+    elif kind == "cmd":
+        asyncio.ensure_future(run(d.to_py()))
+
+if getattr(js, "fauListener", None):
+    js.removeEventListener("message", js.fauListener)  # running the script again replaces the old connection
+js.fauListener = create_proxy(on_message)
+js.addEventListener("message", js.fauListener)
+js.fauPD = js.opener
+print("Ready. Leave this tab open and use the buttons in Particle Detective: nothing more to run here.")
+post({"app": "particle-detective", "kind": "hello"})
 `;
 }
 async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
-async function openTemview(noOrLetter, task = null) {
-  const L = typeof noOrLetter === 'string' ? noOrLetter : P.get(noOrLetter).L, no = typeof noOrLetter === 'number' ? noOrLetter : null;
-  const t = script(L, no, task), copied = await copy(t);
-  if (!no) window.open(TEMVIEW, 'temview');
-  $('#tvTitle').textContent = task ? `Record the ${TASKS[task]} of particle ${no}` : no ? `Show particle ${no} in TEM-view` : `Investigate the ${L} in TEM-view`;
-  $('#tvSteps').innerHTML = (no
-    ? `<li>Go to your TEM-view tab. If it is closed, <a href="${TEMVIEW}" target="temview">open TEM-view</a> again.</li><li>Open the Python window if it is not open: press the <b>Python</b> button shown in the picture below.</li>`
-    : '<li>TEM-view opens in a new tab with its Python window. If it did not open, <a href="' + TEMVIEW + '" target="temview">open TEM-view here</a>. If you closed the Python window, press the <b>Python</b> button shown in the picture below.</li>')
-    + `<li>Click into the code, press <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>Ctrl</kbd>+<kbd>V</kbd> (on a Mac <kbd>⌘</kbd>) to paste the script${copied ? ' (it is already copied)' : ' below (copy it first)'}.</li>
-       <li>Press <b>▶ Run</b>. The first time, Python (about 15 MB) and the letter (${XYZ_MB[L]} MB) are downloaded. TEM-view pauses until the atoms are loaded.</li>`
-    + (task ? `<li>The stage moves to the particle, TEM-view records the ${TASKS[task]}${task === 'eds' ? ' (50 s of acquisition, a few seconds of computing)' : ''} and sends it to this particle's notebook. Run it again to record another one.</li>` : `
-       <li>${no ? 'The stage moves to the particle. ' : ''}Move the Python window aside and use the microscope. Each letter is wider than the 120 nm field of view, so move the stage to see all of it.</li>
-       <li>Whenever you want to keep what TEM-view shows, press <b>▶ Run</b> again. The image (or spectrum and maps) goes to the notebook of the particle in the middle of the field of view, here in Particle Detective.</li>`);
-  $('#tvScript').value = t;
-  $('#tvModal').hidden = false;
+
+// --- the link to TEM-view
+const tv = { win: null, ok: false, pending: null, waits: new Map(), seq: 0 };
+const TV_LABEL = { letter: 'load the letter', find: 'find the particle', snap: 'keep what TEM-view shows', tem: 'record the TEM image', diff: 'record the diffraction pattern', eds: 'record the EDS spectrum' };
+function tvPost(o) { if (!tv.win || tv.win.closed) return false; try { tv.win.postMessage({ app: 'particle-detective', ...o }, TV_ORIGIN); return true; } catch { return false; } }
+function tvPing(ms = 1200) {
+  return new Promise((res) => {
+    if (!tvPost({ kind: 'ping' })) { res(false); return; }
+    const t = setTimeout(() => { tv.waits.delete('pong'); res(false); }, ms);
+    tv.waits.set('pong', () => { clearTimeout(t); res(true); });
+  });
 }
-$('#tvCopy').onclick = async () => { const ok = await copy($('#tvScript').value); if (!ok) { $('#tvScript').select(); document.execCommand('copy'); } $('#tvCopy').textContent = 'Copied'; setTimeout(() => { $('#tvCopy').textContent = 'Copy script'; }, 1500); };
-$('#tvClose').onclick = () => { $('#tvModal').hidden = true; };
-$$('[data-letter]').forEach((b) => { b.onclick = () => openTemview(b.dataset.letter); });
+function tvWindow() { // the TEM-view tab: reuse it (also after this page was reloaded), otherwise open it
+  if (tv.win && !tv.win.closed) return tv.win;
+  const w = window.open('', 'temview'); if (!w) return null;
+  let blank = false; try { blank = w.location.href === 'about:blank'; } catch { /* another origin: TEM-view is already open there */ }
+  if (blank) w.location.href = TEMVIEW;
+  return (tv.win = w);
+}
+function tvBadge() { const b = $('#btnTv'); if (b) { b.textContent = tv.ok ? 'TEM-view connected' : 'Connect TEM-view'; b.classList.toggle('on', tv.ok); } }
+function tvStatus(text, kind = 'info') { const s = $('#tvStatus'); if (s) { s.hidden = !text; s.className = `msg ${kind}`; s.textContent = text; } if (text) note(text); }
+function cmdFor(target, task) {
+  if (target == null) return null;
+  if (typeof target === 'string') return { kind: 'cmd', task: 'letter', letter: target };
+  const p = P.get(target), c = { kind: 'cmd', task, letter: p.L, particle: target };
+  if (task !== 'snap') { c.x = +p.s[0].toFixed(2); c.y = +p.s[1].toFixed(2); }
+  if (task === 'eds') c.fov = edsFov(p);
+  return c;
+}
+const cmdText = (c) => `${TV_LABEL[c.task]}${c.particle ? ` (particle ${c.particle})` : c.task === 'letter' ? ` ${c.letter}` : ''}`;
+function tvSend(c) { c.id = `c${++tv.seq}`; tvPost(c); tvStatus(`TEM-view: ${cmdText(c)}…`); }
+// Every TEM-view button lands here. Connected: the command goes straight to TEM-view. Not connected: the connect guide opens
+// (once per TEM-view session) and the command follows as soon as TEM-view is connected.
+async function openTemview(target, task = 'find', first = false) {
+  const cmd = cmdFor(target, task), w = tvWindow();
+  if (w && (await tvPing())) { tv.ok = true; tvBadge(); if (cmd) tvSend(cmd); else tvStatus('TEM-view is connected.', 'ok'); return; }
+  tv.ok = false; tvBadge(); tv.pending = cmd;
+  const copied = await copy(script());
+  $('#tvTitle').textContent = first ? 'Last step before you start: connect TEM-view' : 'Connect TEM-view';
+  $('#tvLead').innerHTML = `Particle Detective works the TEM-view microscope for you: it moves the stage, records images, diffraction patterns and spectra, and files them in your notebook. For that, TEM-view needs a short connection text, once each time you open TEM-view. ${copied ? 'It is already copied for you.' : 'Copy it with the button at the bottom.'} You do not need to read or understand it.`;
+  $('#tvOpenMsg').innerHTML = w ? 'TEM-view has opened in another tab of this browser (look at the tabs at the top of the window).' : 'Your browser did not open TEM-view. <a href="#" id="tvOpen">Open TEM-view here</a>.';
+  $('#tvOpen')?.addEventListener('click', (e) => { e.preventDefault(); tvWindow(); $('#tvOpenMsg').textContent = 'TEM-view has opened in another tab of this browser.'; });
+  $('#tvScript').value = script(); $('#tvCopy').textContent = copied ? 'Copy again' : 'Copy the connection text';
+  $('#tvModal').hidden = false;
+  clearInterval(tv.poll); // TEM-view cannot always reach this page first, so keep asking until it answers
+  tv.poll = setInterval(async () => { if ($('#tvModal').hidden) { clearInterval(tv.poll); return; } if (!tv.win || tv.win.closed) tv.win = null; if (tv.win && (await tvPing(900)) && !$('#tvModal').hidden) onHello(); }, 1500);
+}
+function onHello() {
+  tv.ok = true; tvBadge(); $('#tvModal').hidden = true;
+  if (tv.pending) { const c = tv.pending; tv.pending = null; tvSend(c); } else tvStatus('TEM-view is connected. Every TEM-view button in Particle Detective now works by itself.', 'ok');
+}
+const tvGo = (target, task) => { if (!tv.ok || !tv.win || tv.win.closed) return openTemview(target, task); tvSend(cmdFor(target, task)); };
+window.addEventListener('message', (e) => {
+  if (e.origin !== TV_ORIGIN || e.data?.app !== 'particle-detective') return;
+  const d = e.data;
+  if (e.source && e.source !== tv.win) tv.win = e.source;
+  if (d.kind === 'pong') { tv.ok = true; tv.waits.get('pong')?.(); tv.waits.delete('pong'); tvBadge(); }
+  if (d.kind === 'hello' && !$('#tvModal').hidden) onHello();
+  if (d.kind === 'status') tvStatus(`TEM-view: ${d.text}`, d.error ? 'bad' : d.done ? 'ok' : 'info');
+});
+setInterval(() => { if (tv.ok && (!tv.win || tv.win.closed)) { tv.ok = false; tvBadge(); tvStatus('The TEM-view tab was closed. Connect it again with "Connect TEM-view" at the top.', 'bad'); } }, 3000);
+$('#tvCopy').onclick = async () => { const ok = await copy($('#tvScript').value); if (!ok) { $('#tvScript').select(); document.execCommand('copy'); } $('#tvCopy').textContent = 'Copied'; setTimeout(() => { $('#tvCopy').textContent = 'Copy again'; }, 1500); };
+$('#tvClose').onclick = () => { $('#tvModal').hidden = true; tv.pending = null; };
+$('#btnTv').onclick = () => openTemview(null);
+$$('[data-letter]').forEach((b) => { b.onclick = () => tvGo(b.dataset.letter, 'letter'); });
 
 // ------------------------------------------------------------------ saving
 function snapshot() { return JSON.stringify({ ...S, name: $('#student').value.trim(), saved: new Date().toISOString() }); }
@@ -598,7 +683,7 @@ function shareFile() {
 $('#btnShare').onclick = share; $('#shareClose').onclick = () => { $('#shareModal').hidden = true; };
 $('#shSend').onclick = sendShare; $('#shFile').onclick = shareFile;
 $('#btnOpen').onclick = () => $('#fileIn').click();
-$('#fileIn').onchange = async (e) => { const f = e.target.files[0]; if (f && (await load(await f.text(), f.name))) $('#startModal').hidden = true; e.target.value = ''; };
+$('#fileIn').onchange = async (e) => { const f = e.target.files[0]; const first = !$('#startModal').hidden; if (f && (await load(await f.text(), f.name))) { $('#startModal').hidden = true; if (first) openTemview(null, 'find', true); } e.target.value = ''; };
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 function renderStart() {
@@ -606,8 +691,8 @@ function renderStart() {
   try { const d = JSON.parse(s); when = `${d.name ? d.name + ', ' : ''}saved ${new Date(d.saved).toLocaleString()}`; } catch { /* nothing saved */ }
   $('#stContinue').hidden = !s; $('#stContinue').textContent = `Continue my saved work (${when})`;
 }
-$('#stNew').onclick = () => { const id = idmOf($('#stName').value); if (!idmOk(id)) { $('#stMsg').innerHTML = `<p class="msg bad">${IDM_MSG}</p>`; $('#stName').focus(); return; } S = fresh(); S.name = id; $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
-$('#stContinue').onclick = async () => { if (await load(savedLocal(), 'this browser')) $('#startModal').hidden = true; };
+$('#stNew').onclick = () => { const id = idmOf($('#stName').value); if (!idmOk(id)) { $('#stMsg').innerHTML = `<p class="msg bad">${IDM_MSG}</p>`; $('#stName').focus(); return; } S = fresh(); S.name = id; $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; openTemview(null, 'find', true); };
+$('#stContinue').onclick = async () => { if (await load(savedLocal(), 'this browser')) { $('#startModal').hidden = true; openTemview(null, 'find', true); } };
 $('#stOpen').onclick = () => $('#fileIn').click();
 $('#student').addEventListener('input', () => { S.name = $('#student').value.trim(); dirty = true; });
 
