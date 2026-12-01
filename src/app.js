@@ -5,6 +5,7 @@ const DATA = window.SPECIMEN;
 const APP = { name: 'Particle Detective', version: '0.9', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
+const XYZ_VER = '__XYZVER__'; // set by the build from the atom files: a new specimen gets new download addresses, so no browser keeps an old one
 const STEPS = ['el', 'mo', 'fo', 'st'];
 const STEP_NAMES = { el: 'Elements', mo: 'Morphology', fo: 'Stoichiometry', st: 'Crystal structure' };
 
@@ -435,6 +436,7 @@ function script() {
 XYZ = "${xyzBase()}"
 APP = "${location.origin}"
 XYZ_MB = ${mb}
+VER = "${XYZ_VER}"
 
 import js, asyncio
 import numpy as np
@@ -460,10 +462,10 @@ def status(text, id=None, done=False, error=False):
     post({"app": "particle-detective", "kind": "status", "id": id, "text": text, "done": done, "error": error})
 
 async def load_letter(L, id):
-    if str(getattr(js, "fauLetter", "")) != L:
+    if str(getattr(js, "fauXyz", "")) != L + VER:  # also after a new version of the specimen
         status("Downloading the letter " + L + " (" + str(XYZ_MB[L]) + " MB) and loading its atoms. This can take a minute...", id)
         info = await js.eval("""(async () => {
-            const r = await fetch('""" + XYZ + "FAU_big_" + L + """.xyz.gz');
+            const r = await fetch('""" + XYZ + "FAU_big_" + L + """.xyz.gz?v=""" + VER + """');
             if (!r.ok) throw new Error('download failed (' + r.status + ')');
             const text = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
             const o = window.temviewScript.call('load_xyz', JSON.stringify({ text, name: 'FAU_big_""" + L + """.xyz' }));
@@ -471,6 +473,7 @@ async def load_letter(L, id):
             return o.json;
         })()""")
         js.fauLetter = L
+        js.fauXyz = L + VER
         print(info)
 
 def goto(x, y):
@@ -692,10 +695,10 @@ window.addEventListener('message', (e) => {
   const d = e.data;
   if (e.source && e.source !== tv.win) tv.win = e.source;
   if (d.kind === 'pong') { tv.ok = true; tv.waits.get('pong')?.(); tv.waits.delete('pong'); tvBadge(); }
-  if (d.kind === 'hello' && !$('#tvModal').hidden) onHello();
+  if (d.kind === 'hello') { tvPost({ kind: 'ack' }); if (!$('#tvModal').hidden) onHello(); else { tv.ok = true; tvBadge(); tvStatus('TEM-view is connected.', 'ok'); } } // the answer tells TEM-view that it is connected
   if (d.kind === 'status') tvStatus(`TEM-view: ${d.text}`, d.error ? 'bad' : d.done ? 'ok' : 'info');
 });
-setInterval(() => { if (tv.ok && (!tv.win || tv.win.closed)) { tv.ok = false; tvBadge(); tvStatus('The TEM-view tab was closed. Connect it again with "Connect TEM-view" at the top.', 'bad'); } }, 3000);
+setInterval(() => { if (!tv.ok && tv.win && !tv.win.closed && $('#tvModal').hidden) tvPing(900).then((ok) => { if (ok && !tv.ok) { tv.ok = true; tvBadge(); tvStatus('TEM-view is connected.', 'ok'); } }); if (tv.ok && (!tv.win || tv.win.closed)) { tv.ok = false; tvBadge(); tvStatus('The TEM-view tab was closed. Connect it again with "Connect TEM-view" at the top.', 'bad'); } }, 3000);
 $('#tvCopy').onclick = async () => { const ok = await copy($('#tvScript').value); if (!ok) { $('#tvScript').select(); document.execCommand('copy'); } $('#tvCopy').textContent = 'Copied'; setTimeout(() => { $('#tvCopy').textContent = 'Copy again'; }, 1500); };
 $('#tvClose').onclick = () => { $('#tvModal').hidden = true; tv.pending = null; };
 $('#btnTv').onclick = () => openTemview(null);

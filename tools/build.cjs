@@ -2,7 +2,8 @@
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..'), out = path.join(root, 'build');
 fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(path.join(out, 'xyz'), { recursive: true });
-const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+const XYZ_VER = require('crypto').createHash('sha256').update(fs.readdirSync(path.join(root, 'xyz')).filter((f) => f.endsWith('.xyz.gz')).sort().map((f) => f + fs.statSync(path.join(root, 'xyz', f)).size + require('crypto').createHash('sha256').update(fs.readFileSync(path.join(root, 'xyz', f))).digest('hex')).join()).digest('hex').slice(0, 10);
+const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/__XYZVER__/g, XYZ_VER);
 const html = rd('src/index.html').replace('/*CSS*/', () => rd('src/app.css')).replace('/*DATA*/', () => rd('data/specimen.json').trim()).replace('/*JS*/', () => { const a = rd('src/app.js'), k = a.indexOf('// ------------------------------------------------------------------ start'); return a.slice(0, k) + rd('src/ref.js') + rd('src/analysis.js') + rd('src/notebook.js') + '\n' + a.slice(k); });
 fs.writeFileSync(path.join(out, 'index.html'), html);
 { // course overview page: the app's tables and answer checking, plus src/course.js
