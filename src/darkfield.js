@@ -5,7 +5,8 @@
 // each wavelength is the vector point-spread function of the particle's dipole through the objective. Realistic detection:
 // photon noise, read noise, a background from the coverslip and glycerol, and dust. Particles below ~20 nm (gold
 // equivalent) are hidden in that background, as in a real darkfield microscope.
-const DF_REFS = [{ m: 'Au', x: -1000, y: 1000, col: '#c08a00' }, { m: 'Ag', x: 1000, y: 1000, col: '#3b6fd8' }];
+const DF_REFS = [{ m: 'Ag', x: 1000, y: 1000, col: '#3b6fd8' }]; // a 10 nm Ag sphere for comparison (Robin: silver is enough)
+const DF_BOX = 8; // half-width (pixels) of the box around the particle that is brightened to match the reference
 const DFX = { npx: 48, px: 65, n: 1.473, read: 6, exps: [0.05, 0.25, 1, 4, 16], exp: 0.25 };
 let DFD = null, dfCur = null;
 async function dfData() {
@@ -56,7 +57,7 @@ const gauss = (r) => Math.sqrt(-2 * Math.log(r() || 1e-12)) * Math.cos(2 * Math.
 // record the hyperspectral cube: counts per pixel and band, then corrected with the white reference (counts / lamp)
 async function dfRecord(no, exp, ideal, refs) {
   const d = await dfData(), row = d.rows[no]; if (row == null) throw new Error(`no darkfield data for particle ${no}`);
-  const n = DFX.npx, N = n * n, nl = d.nl, cube = new Float32Array(nl * N);
+  const n = DFX.npx, N = n * n, nl = d.nl, cube = new Float32Array(nl * N), rcube = refs ? new Float32Array(nl * N) : null; // rcube: the reference sphere's own light
   // what lies around the particle on the coverslip: the same for every recording of this particle
   const R = rng(no * 7919 + 13), rough = new Float32Array(N);
   for (let b = 0; b < 40; b++) { const x = R() * n, y = R() * n, a = gauss(R) * 0.06, s = 2 + R() * 4; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) rough[j * n + i] += a * Math.exp(-((i - x) ** 2 + (j - y) ** 2) / (2 * s * s)); }
@@ -74,15 +75,16 @@ async function dfRecord(no, exp, ideal, refs) {
     const lam = d.lam[l], K = d.F0 * d.lamp[l] * d.qe[l] * exp * auto, o = (row * nl + l) * 6, c = [0, 1, 2, 3, 4, 5].map((t) => d.C[o + t] / 127);
     const P = dfPsf(d, lam, c, 0, 0).img, S = d.S[row * nl + l], bg = ideal ? 0 : d.bg[l];
     const dimg = new Float32Array(N);
-    if (refs) for (const q of DF_REFS) { const p = dfPsf(d, lam, iso, q.x, q.y).img, sr = d['ref' + q.m][l]; for (let i = 0; i < N; i++) dimg[i] += sr * p[i]; }
+    if (refs) for (const q of DF_REFS) { const p = dfPsf(d, lam, iso, q.x, q.y).img, sr = d['ref' + q.m][l]; for (let i = 0; i < N; i++) rcube[l * N + i] += poisson(K * sr * p[i]) / K; }
     for (const q of dust) { const p = dfPsf(d, lam, iso, q.x, q.y).img, sd = q.s * bg / d.fpk; for (let i = 0; i < N; i++) dimg[i] += sd * p[i]; }
     for (let i = 0; i < N; i++) {
       const e = K * (S * P[i] + bg * (1 + rough[i]) + dimg[i]);
-      cube[l * N + i] = (poisson(e) + DFX.read * gauss(Math.random)) / K;
+      cube[l * N + i] = (poisson(e) + DFX.read * gauss(Math.random)) / K + (rcube ? rcube[l * N + i] : 0);
     }
   }
-  return { no, exp, ideal, refs: !!refs, cube, n, nl, lam: d.lam, t: new Date().toISOString() };
+  return { no, exp, ideal, refs: !!refs, cube, rcube, n, nl, lam: d.lam, t: new Date().toISOString() };
 }
+function dfY(rec, k) { if (!rec.rcube) return 0; const N = rec.n * rec.n; let y = 0; for (let l = 0; l < rec.nl; l++) y += rec.rcube[l * N + k] * DFD.lamp[l] * DFD.cmf[l][1]; return y; }
 function dfImage(rec) {
   const d = DFD, n = rec.n, N = n * n, rgb = new Float32Array(N * 3), Y = new Float32Array(N);
   for (let i = 0; i < N; i++) {
@@ -90,6 +92,22 @@ function dfImage(rec) {
     for (let l = 0; l < rec.nl; l++) { const v = rec.cube[l * N + i] * d.lamp[l], m = d.cmf[l]; X += v * m[0]; Yv += v * m[1]; Z += v * m[2]; }
     for (let c = 0; c < 3; c++) rgb[i * 3 + c] = d.rgbM[c][0] * X + d.rgbM[c][1] * Yv + d.rgbM[c][2] * Z;
     Y[i] = Yv;
+  }
+  // with the reference sphere: a faint particle is brightened (inside a dotted box) until it matches the sphere's peak
+  rec.boost = 1;
+  if (rec.refs) {
+    const c0 = n / 2, q = DF_REFS[0], rx = Math.floor(q.x / DFX.px + c0), ry = Math.floor(q.y / DFX.px + c0); let pp = 0, rp = 0;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const v = Y[j * n + i]; if (Math.abs(i - c0 + 0.5) <= DF_BOX && Math.abs(j - c0 + 0.5) <= DF_BOX) pp = Math.max(pp, v - dfY(rec, j * n + i)); if (Math.abs(i - rx) <= 3 && Math.abs(j - ry) <= 3) rp = Math.max(rp, v); }
+    const f = rp / (pp || 1);
+    if (f > 2) {
+      rec.boost = f;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (Math.abs(i - c0 + 0.5) <= DF_BOX && Math.abs(j - c0 + 0.5) <= DF_BOX) {
+        const k = j * n + i; let X = 0, Yr = 0, Z = 0;
+        for (let l = 0; l < rec.nl; l++) { const v = rec.rcube[l * N + k] * d.lamp[l], m = d.cmf[l]; X += v * m[0]; Yr += v * m[1]; Z += v * m[2]; }
+        const rr = [0, 1, 2].map((c) => d.rgbM[c][0] * X + d.rgbM[c][1] * Yr + d.rgbM[c][2] * Z);
+        Y[k] = (Y[k] - Yr) * f + Yr; for (let c = 0; c < 3; c++) rgb[k * 3 + c] = (rgb[k * 3 + c] - rr[c]) * f + rr[c];
+      }
+    }
   }
   const Ys = [...Y].sort((a, b) => a - b), hi = Ys[Math.floor(N * 0.998)] || 1, lo = Math.min(0.85 * Ys[N >> 1], 0.5 * hi); // display: black level just below the background, white at the brightest spots
   const cv = document.createElement('canvas'); cv.width = n; cv.height = n; const cx = cv.getContext('2d'), im = cx.createImageData(n, n);
@@ -147,13 +165,13 @@ function dfShow() {
   const mark = () => {
     c.drawImage(r.cv, 0, 0, sz, sz); const k = sz / n;
     c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = 1; const m = sz / 2; c.beginPath(); c.moveTo(m - 14, m); c.lineTo(m - 6, m); c.moveTo(m + 6, m); c.lineTo(m + 14, m); c.moveTo(m, m - 14); c.lineTo(m, m - 6); c.moveTo(m, m + 6); c.lineTo(m, m + 14); c.stroke();
-    if (r.refs) { c.font = '600 13px system-ui,sans-serif'; c.textAlign = 'center'; for (const q of DF_REFS) { const px = (q.x / DFX.px + n / 2) * k, py = (q.y / DFX.px + n / 2) * k; c.fillStyle = '#fff'; c.fillText(`${q.m} 10 nm`, px, py - 34); } }
+    dfOverlay(c, r, sz);
     if (r.pt) { c.strokeStyle = '#ff3b30'; c.lineWidth = 2; const a = $('#dfAvg')?.checked ? 1 : 0; c.strokeRect((r.pt[0] - a) * k, (r.pt[1] - a) * k, (2 * a + 1) * k, (2 * a + 1) * k); }
   };
   mark();
   cv.onclick = (e) => { const b = cv.getBoundingClientRect(); r.pt = [Math.floor(((e.clientX - b.left) / b.width) * n), Math.floor(((e.clientY - b.top) / b.height) * n)]; mark(); dfSpecShow(); };
   r.mark = mark;
-  $('#dfSpecBox').innerHTML = `<p class="hint">The particle is in the middle (white cross). Click a point to see its spectrum.${r.refs ? ' The two labelled spots are the 10 nm reference spheres.' : ''}</p>`;
+  $('#dfSpecBox').innerHTML = `<p class="hint">The particle is in the middle (white cross). Click a point to see its spectrum.${r.refs ? ' The labelled spot is the 10 nm Ag reference sphere.' + (r.boost > 1 ? ` Inside the dotted box the image is ${r.boost >= 100 ? Math.round(+r.boost.toPrecision(2)).toLocaleString('en') : r.boost.toPrecision(2)} times brighter than outside it, so that the particle matches the Ag sphere.` : '') : ''}</p>`;
 }
 function dfSpecShow() {
   const r = dfCur; if (!r?.pt) return;
@@ -163,13 +181,23 @@ function dfSpecShow() {
   r.sp = sp; r.plot = dfPlot(sp, log, r.title);
   const ratio = r.refs ? DF_REFS.map((q, i) => { const a = Math.max(...sp.mid), b = Math.max(...sp.ref[i].v); const fx = (v) => (v >= 100 ? Math.round(+v.toPrecision(2)).toLocaleString('en') : v.toPrecision(2)); return `${q.m} ${b / a >= 1 ? `${fx(b / a)} times brighter` : `${fx(a / b)} times fainter`}`; }) : null;
   $('#dfSpecBox').innerHTML = `<div class="dfspec"></div><div class="row"><label class="multi"><input type="checkbox" id="dfAvg" ${avg ? 'checked' : ''}> Average 3 × 3 pixels</label><label class="multi"><input type="checkbox" id="dfLog" ${log ? 'checked' : ''}> Logarithmic scale</label></div>
-    <p class="hint">Black: the light scattered at the point you clicked, divided by the lamp spectrum (white reference).${r.refs ? ` Coloured: the 10 nm reference spheres in the same image, on the same scale. At their peaks, compared with the particle in the middle: ${ratio.join('; ')}.` : ''}</p>`;
+    <p class="hint">Black: the light scattered at the point you clicked, divided by the lamp spectrum (white reference).${r.refs ? ` Blue: the 10 nm Ag reference sphere in the same image, on the same scale (not brightened). At its peak it is ${ratio.join('; ').replace(/^Ag /, '')} than the particle in the middle.${r.boost > 1 ? ' (The factor at the dotted box compares the brightness the eye sees in the image, summed over all colours, so it differs from this ratio of the peaks.)' : ''}` : ''}</p>`;
   $('#dfSpecBox .dfspec').appendChild(r.plot);
   $('#dfAvg').onchange = () => { r.mark(); dfSpecShow(); }; $('#dfLog').onchange = dfSpecShow;
 }
+function dfOverlay(c, r, sz) { // labels of the reference sphere and the dotted box with the brightening factor
+  if (!r.refs) return; const n = r.n, k = sz / n, fs = Math.round(sz / 28);
+  c.save(); c.font = `600 ${fs}px system-ui,sans-serif`; c.textAlign = 'center'; c.fillStyle = '#fff';
+  for (const q of DF_REFS) c.fillText(`${q.m} 10 nm`, (q.x / DFX.px + n / 2) * k, (q.y / DFX.px + n / 2) * k - sz * 0.09);
+  if (r.boost > 1) {
+    const a = (n / 2 - DF_BOX - 0.5) * k, w = (2 * DF_BOX + 1) * k; c.strokeStyle = '#fff'; c.lineWidth = Math.max(1.5, sz / 256); c.setLineDash([sz / 90, sz / 90]); c.strokeRect(a, a, w, w); c.setLineDash([]);
+    const fx = r.boost >= 100 ? Math.round(+r.boost.toPrecision(2)).toLocaleString('en') : r.boost.toPrecision(2); c.textAlign = 'left'; c.fillText(`× ${fx}`, a + w + sz * 0.015, a + fs);
+  }
+  c.restore();
+}
 async function dfToNotebook() {
   const r = dfCur; if (!r) return;
-  const big = document.createElement('canvas'); big.width = big.height = r.n * 4; const c = big.getContext('2d'); c.imageSmoothingEnabled = false; c.drawImage(r.cv, 0, 0, big.width, big.height);
+  const big = document.createElement('canvas'); big.width = big.height = r.n * 4; const c = big.getContext('2d'); c.imageSmoothingEnabled = false; c.drawImage(r.cv, 0, 0, big.width, big.height); dfOverlay(c, r, big.width);
   const panels = [{ name: 'darkfield', label: 'Darkfield image (true colour)', img: encode(big, 0.92), w: big.width, h: big.height, px_nm: DFX.px / 4 }];
   if (r.plot) panels.push({ name: 'dfspectrum', label: 'Darkfield spectrum', img: r.plot.toDataURL('image/png'), w: 640, h: 260, spec: true, dfspec: Array.from(r.sp.v, (y) => +y.toPrecision(4)), lam0: DFD.lam0, dl: DFD.dl, where: r.title });
   const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: new Date().toISOString(), from: 'darkfield', mode: 'dfhs', exp: r.exp, ideal: !!r.ideal, refs: r.refs, panels };
