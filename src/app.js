@@ -561,8 +561,8 @@ async def run(d):
                 return
             elif task == "eels":
                 tem.set(mode="eels", eels_range="core", fov_nm=d.get("fov", 10))  # the spectrum of the whole field: the particle
-                tem.set(eels_dispersion=1, eels_offset_eV=100, eels_exposure_s=2)  # 100 to 2147 eV, 1 eV per channel
-                acq = tem.acquire(40)  # 2 s
+                tem.set(eels_dispersion=1, eels_offset_eV=100, eels_exposure_s=0.5)  # 100 to 2147 eV, 1 eV per channel; 0.5 s does not saturate the camera
+                acq = tem.acquire(1200)  # 60 s: 120 readouts of 0.5 s, averaged
                 acq.arrays.pop("map", None)  # an energy-filtered map of one window: not needed here
             elif task == "diff":
                 tem.set(mode="diff")  # selected-area diffraction: the selected area is centred on the particle
@@ -763,7 +763,10 @@ $('#tableClose').onclick = () => { $('#tableModal').hidden = true; };
 $('#showLabels').onchange = paint; $('#showNums').onchange = paint;
 $('#btnHelp').onclick = () => { $('#helpModal').hidden = false; };
 $('#helpClose').onclick = () => { $('#helpModal').hidden = true; };
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $$('.modal').forEach((m) => { if (m.id !== 'startModal') m.hidden = true; }); } });
+function closeModal(m) { if (m.id === 'startModal' || m.hidden) return; if (m.id === 'tvModal') $('#tvClose').click(); else m.hidden = true; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $$('.modal').forEach(closeModal); });
+// a click on the dark background outside a box closes it (pressed and released there, so that selecting text does not)
+$$('.modal').forEach((m) => { let down = false; m.addEventListener('mousedown', (e) => { down = e.target === m; }); m.addEventListener('click', (e) => { if (down && e.target === m) closeModal(m); down = false; }); });
 
 // ------------------------------------------------------------------ start
 if (!window.crypto?.subtle) document.body.innerHTML = '<p style="padding:20px">This page needs a secure (https) connection to check answers.</p>';

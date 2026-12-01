@@ -118,8 +118,8 @@ function renderArray(a, d) {
     let x0 = 0, dx = 1, unit = '';
     if (cal.energy_keV_per_bin) { dx = cal.energy_keV_per_bin; x0 = cal.energy_start_keV ?? 0; unit = 'keV'; }
     else if (cal.energy_eV_per_channel) { dx = cal.energy_eV_per_channel; x0 = cal.energy_start_eV ?? 0; unit = 'eV'; }
-    const keep = unit === 'keV' ? { raw: Array.from(v, Math.round), dE: dx } : {};
-    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true, ...keep, ...(unit === 'eV' && x0 > 20 ? { eels: true } : {}) };
+    const keep = unit === 'keV' ? { raw: Array.from(v, Math.round), dE: dx } : unit === 'eV' && x0 > 20 ? { eels: Array.from(v, (y) => Math.round(y * 10) / 10), E0: x0, dEv: dx } : {};
+    return { name: a.name, label, img: drawSpectrum(v, x0, dx, unit), w: 640, h: 240, spec: true, ...keep };
   }
   const [h, w] = a.shape, log = a.name === 'diffractogram' || a.name === 'pattern';
   if (a.name === 'pattern' && cal.k_per_px_invA) return { name: a.name, label, img: drawImage(v, w, h, log), w, h, kpp: cal.k_per_px_invA, spots: findSpots(v, w, h, cal.k_per_px_invA) };
@@ -160,7 +160,7 @@ function receive(d) {
   if (!panels.length) return 'TEM-view sent no image or spectrum.';
   const no = P.has(d.particle) ? d.particle : particleAt(L, d.x_nm, d.y_nm, d.fov_nm);
   const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: new Date().toISOString(), from: 'TEM-view', L,
-    mode: d.mode, clarity: d.clarity, fov_nm: d.fov_nm, x_nm: d.x_nm, y_nm: d.y_nm, kV: d.kV, df: d.df, sa_nm: d.sa_nm, eds_fwhm: d.eds_fwhm_eV, task: d.task, panels };
+    mode: d.mode, clarity: d.clarity, fov_nm: d.fov_nm, x_nm: d.x_nm, y_nm: d.y_nm, kV: d.kV, df: d.df, sa_nm: d.sa_nm, eds_fwhm: d.eds_fwhm_eV, task: d.task, panels, ...(d.calibration?.collection_semi_angle_mrad ? { beta: d.calibration.collection_semi_angle_mrad, zlp: d.calibration.zero_loss_fwhm_eV } : {}) };
   nbOf(no ?? 'inbox').items.push(item); dirty = true;
   if (no && sel.size === 1 && sel.has(no) && $('#accNb')) { accOpen.nb = true; $('#accNb').open = true; }
   paint(); refreshNotebook();
@@ -216,6 +216,8 @@ function itemSummary(it) {
   const sp = it.panels.find((p) => p.spots), q = it.quant;
   let t = '';
   if (sp) t += `Diffraction spots: ${sp.spots.length ? spotGroups(sp.spots).map((x) => `${x.d.toFixed(2)} Å`).join(', ') : 'none found'}`;
+  const eq = it.equant; if (eq) t += `${t ? '<br>' : ''}EELS (${eq.els.join(', ')}): ${eq.res.filter((r) => r.chosen).map((r) => `${r.el} ${r.at.toFixed(1)} ± ${r.atErr.toFixed(1)} at.%`).join(', ')}`;
+  else if (it.panels.some((p) => p.eels)) t += `${t ? '<br>' : ''}EELS spectrum: open it to find the edges and quantify.`;
   if (q) t += `${t ? '<br>' : ''}EDS (${q.els.join(', ')}): ${q.res.filter((r) => r.chosen).map((r) => `${r.el} ${r.at.toFixed(1)} ± ${r.atErr.toFixed(1)} at.%`).join(', ')}`;
   else if (it.panels.some((p) => p.raw)) t += `${t ? '<br>' : ''}EDS spectrum: open it to quantify.`;
   return t ? `<p class="hint sum">${t}</p>` : '';
@@ -270,7 +272,7 @@ function openViewer(key, id, i) {
   $('#vwBody').innerHTML = `<div class="vwscroll"><div class="vwimg ${p.spec ? 'spec' : ''}" ${tall ? `style="max-width:${Math.max(60, Math.round((520 * p.w) / p.h))}px"` : ''}><img src="${p.img}" alt="${esc(p.label)}">${scaleBar(p)}${ov}</div></div>
     ${big ? '<p class="hint"><button class="link" id="vwFull">Show every pixel</button> (scroll sideways to see the whole particle)</p>' : ''}
     ${p.res_nm ? `<p class="hint">Element map at ${p.res_nm} nm resolution, as on a conventional (not aberration-corrected) microscope: Particle Detective has blurred TEM-view's map, whose atom columns assume an aberration-corrected probe and a particle that the beam does not damage. See Help.</p>` : ''}
-    ${p.spots ? spotTable(p, it) + refBox(p) : ''}${p.raw ? edsBox(it, p) : ''}
+    ${p.spots ? spotTable(p, it) + refBox(p) : ''}${p.raw ? edsBox(it, p) : ''}${p.eels ? eelsBox(it, p) : ''}
     <p class="hint">${esc(itemHead(it))}${it.from === 'TEM-view' ? ` · stage x = ${(+it.x_nm).toFixed(1)} nm, y = ${(+it.y_nm).toFixed(1)} nm (letter ${it.L})` : ''}${p.px_nm ? ` · ${p.w} × ${p.h} pixels of ${+(p.px_nm * 10).toFixed(3)} Å` : ''}</p>
     ${it.panels.length > 1 ? `<div class="thumbs">${it.panels.map((q, j) => `<button class="th ${q.spec ? 'spec' : ''} ${j === i ? 'on' : ''}" data-j="${j}"><img src="${q.th ?? q.img}" alt=""><span>${esc(q.label)}</span></button>`).join('')}</div>` : ''}`;
   $$('#vwBody [data-j]').forEach((b) => b.addEventListener('click', () => openViewer(key, id, +b.dataset.j)));
@@ -280,6 +282,7 @@ function openViewer(key, id, i) {
     $('#vwFull')?.addEventListener('click', () => { const v = $('#vwBody .vwimg'), on = !v.style.width; v.dataset.mw ??= v.style.maxWidth; v.style.width = on ? `${p.w}px` : ''; v.style.maxWidth = on ? 'none' : v.dataset.mw; im.src = on ? p.img : fitted.get(fk) ?? p.img; $('#vwFull').textContent = on ? 'Fit to the window' : 'Show every pixel'; });
   }
   if (p.raw) wireEds(key, it, p);
+  if (p.eels) wireEels(it, p);
   if (p.spots) wireRef(p);
   $('#vwDown').href = p.img; $('#vwDown').download = `particle-detective-${key}-${p.name}-${it.t.slice(0, 19).replace(/[:T]/g, '-')}.${p.img.startsWith('data:image/png') ? 'png' : p.img.startsWith('data:image/webp') ? 'webp' : 'jpg'}`;
   $('#vwMoveNo').value = ''; $('#viewModal').hidden = false;
@@ -339,6 +342,73 @@ function wireEds(key, it, p) {
     it.quant = { els, chi: q.chi, res: q.res.map(({ c, cs, ...r }) => r), fit: q.fit.map((v) => Math.round(v)) };
     dirty = true; $('#edsOut').innerHTML = edsResult(it.quant); refreshNotebook(); draw();
   };
+}
+
+// --- EELS: edges of the ticked elements, and a fit of the background and the edges
+function eelsBox(it, p) {
+  const r = S.recs[+viewing.key], pre = it.equant?.els ?? (r?.el && passOf(+viewing.key).el ? r.el.filter((e) => EELS_ELS.includes(e)) : []), E1 = p.E0 + p.dEv * (p.eels.length - 1);
+  return `<div class="eds"><p class="q"><b>Which elements are in this spectrum?</b> Above a steeply falling background, each element gives an <b>edge</b>: a step up where the beam electrons start to ionize its atoms, followed by a slow fall. Tick an element to mark its edges, and find out by trial and error which elements explain every edge. The carbon film gives the C K edge.</p>
+    <div class="row edsrange"><span class="hint">Energy range:</span><button data-er="100,1000" class="on">100–1000 eV</button><button data-er="${Math.round(p.E0)},${Math.round(E1)}">${Math.round(p.E0)}–${Math.round(E1)} eV</button><span class="sp"></span><label class="hint"><input type="checkbox" id="eelsLog" checked> logarithmic counts</label><span class="hint" id="edsAt"></span></div>
+    <canvas id="eelsCv" class="edscv"></canvas>
+    <div class="elchips">${EELS_ELS.map((e) => `<label class="chip2 ${pre.includes(e) ? 'on' : ''}"><input type="checkbox" value="${e}" ${pre.includes(e) ? 'checked' : ''}>${e}</label>`).join('')}</div>
+    <p class="hint">Only these elements have edges in TEM-view's EELS model. Others (for example Zn, Se, Cd, Ce, Pt) give no edge here: find them with EDS. Au and Pb edges lie above ${Math.round(E1)} eV.</p>
+    <p class="q"><b>Quantify.</b> With the elements of the particle ticked, Particle Detective fits the background (a power law) together with the edges and converts the edge strengths into atomic % with the cross-sections of this microscope (C is always fitted, but not counted).</p>
+    <div class="row"><button class="primary" id="eelsGo">Quantify</button><span class="hint">Fit range ${Math.max(105, Math.round(p.E0 + 5))}–${Math.round(E1)} eV, ${it.kV ?? 200} kV, collection angle ${it.beta ?? 20} mrad.</span></div>
+    <div id="eelsOut">${it.equant ? eelsResult(it.equant) : ''}</div></div>`;
+}
+function eelsResult(q) {
+  const ch = q.res.filter((r) => r.chosen), sup = q.res.filter((r) => !r.chosen);
+  return `<table class="mine"><tr><th>Element</th><th>Edges</th><th>Edge counts</th><th>Atomic %</th></tr>
+    ${ch.map((r) => `<tr><td>${r.el}</td><td>${r.edges}</td><td>${r.counts.toLocaleString()} ± ${r.cErr.toLocaleString()}</td><td><b>${r.at.toFixed(1)} ± ${r.atErr.toFixed(1)}</b></td></tr>`).join('')}
+    ${sup.map((r) => `<tr class="muted"><td>${r.el}</td><td>${r.edges}</td><td>${r.counts.toLocaleString()} ± ${r.cErr.toLocaleString()}</td><td>carbon support film, not counted</td></tr>`).join('')}</table>
+    <p class="hint">Goodness of fit χ²/ν = ${q.chi}${q.chi > 1.5 ? ': <b>the fit leaves edges unexplained. Is an element missing?</b> Compare the measured spectrum (grey) with the fit (red) above.' : ' (about 1 or less means the chosen elements explain the spectrum; a weak edge can be missing without raising it much, so check every marked edge by eye).'} Background exponent r = ${q.r} (dashed blue). Errors are one standard deviation from counting statistics; edges that overlap, or that are weak on a steep background, have large errors. Atomic ratio: N<sub>A</sub>/N<sub>B</sub> = (I<sub>A</sub>/σ<sub>A</sub>) / (I<sub>B</sub>/σ<sub>B</sub>), with the cross-sections σ for this collection angle and beam energy.</p>`;
+}
+function wireEels(it, p) {
+  let er = [100, 1000];
+  const ticked = () => $$('#vwBody .chip2 input').filter((c) => c.checked).map((c) => c.value);
+  const draw = () => { const els = ticked(), q = it.equant, same = q?.fit && q.els.length === els.length && q.els.every((e) => els.includes(e)); drawEels($('#eelsCv'), p, els, same ? q : null, er, $('#eelsLog').checked); };
+  $$('#vwBody .chip2 input').forEach((c) => c.addEventListener('change', () => { c.parentElement.classList.toggle('on', c.checked); draw(); }));
+  $$('#vwBody [data-er]').forEach((b) => b.addEventListener('click', () => { er = b.dataset.er.split(',').map(Number); $$('#vwBody [data-er]').forEach((x) => x.classList.toggle('on', x === b)); draw(); }));
+  $('#eelsLog').addEventListener('change', draw);
+  $('#eelsCv').addEventListener('mousemove', (e) => { const g = $('#eelsCv').geo; if (!g) return; const r = e.target.getBoundingClientRect(), E = g.a + (((e.clientX - r.left) / r.width) * g.W - g.L) / (g.W - g.L - g.R) * (g.b - g.a); $('#edsAt').textContent = E > g.a && E < g.b ? `${E.toFixed(0)} eV` : ''; });
+  $('#eelsCv').addEventListener('mouseleave', () => { $('#edsAt').textContent = ''; });
+  draw();
+  $('#eelsGo').onclick = () => {
+    const els = ticked();
+    if (!els.length) { $('#eelsOut').innerHTML = '<p class="hint">Tick at least one element.</p>'; return; }
+    const q = quantifyEels(p.eels, els, { E0: p.E0, dE: p.dEv, kV: it.kV ?? 200, beta: it.beta ?? 20, res: it.zlp ?? 0.7 });
+    it.equant = { els, chi: q.chi, r: q.r, res: q.res.map(({ c, cs, ...r }) => r), fit: q.fit, bg: q.bg };
+    dirty = true; $('#eelsOut').innerHTML = eelsResult(it.equant); refreshNotebook(); draw();
+  };
+}
+function drawEels(cv, p, els, q, [ea, eb], log) {
+  const W = 680, H = 300, L = 58, R = 12, T = 34, B = 40, dpr = 2; cv.width = W * dpr; cv.height = H * dpr;
+  const c = cv.getContext('2d'); c.scale(dpr, dpr); c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
+  const raw = p.eels, n = raw.length, Ei = (i) => p.E0 + i * p.dEv, a = Math.max(ea, p.E0), b = Math.min(eb, Ei(n - 1));
+  const i0 = Math.max(0, Math.ceil((a - p.E0) / p.dEv)), i1 = Math.min(n - 1, Math.floor((b - p.E0) / p.dEv));
+  let ym = 1, yl = Infinity; for (let i = i0; i <= i1; i++) { ym = Math.max(ym, raw[i]); if (raw[i] > 0) yl = Math.min(yl, raw[i]); }
+  yl = Math.max(0.5, Math.min(yl, ym / 10));
+  const X = (e) => L + ((e - a) / (b - a)) * (W - L - R), Y = (y) => H - B - (log ? Math.log(Math.max(y, yl) / yl) / Math.log(ym / yl) : y / ym) * (H - T - B);
+  c.strokeStyle = '#999'; c.lineWidth = 1; c.beginPath(); c.moveTo(L, T); c.lineTo(L, H - B); c.lineTo(W - R, H - B); c.stroke();
+  c.fillStyle = '#333'; c.font = '12px system-ui,sans-serif'; c.textAlign = 'center';
+  const st = niceStep(b - a, 8);
+  for (let e = Math.ceil(a / st) * st; e <= b + 1e-9; e += st) { c.beginPath(); c.moveTo(X(e), H - B); c.lineTo(X(e), H - B + 4); c.stroke(); c.fillText(String(Math.round(e)), X(e), H - B + 16); }
+  c.fillText('Energy loss (eV)', (L + W - R) / 2, H - 6);
+  c.save(); c.translate(14, (T + H - B) / 2); c.rotate(-Math.PI / 2); c.fillText(log ? 'Counts (logarithmic scale)' : 'Counts', 0, 0); c.restore();
+  const line = (arr, col, lw, dash) => { c.strokeStyle = col; c.lineWidth = lw; c.setLineDash(dash ?? []); c.beginPath(); for (let i = i0; i <= i1; i++) { const px = X(Ei(i)), py = Y(arr[i]); i === i0 ? c.moveTo(px, py) : c.lineTo(px, py); } c.stroke(); c.setLineDash([]); };
+  line(raw, q ? '#9aa3ad' : '#1c2430', 1);
+  if (q) { line(q.bg, '#1f5fbf', 1.2, [5, 4]); line(q.fit, '#c0392b', 1.4); }
+  const marks = [];
+  els.forEach((el, k) => { for (const e of EELS_EDGES) if (e.el === el && e.E > a && e.E < b) marks.push({ txt: `${el} ${e.name}`, E: e.E, col: LINE_COL[k % LINE_COL.length] }); });
+  marks.sort((u, v) => u.E - v.E);
+  const lastX = [-1e9, -1e9, -1e9]; c.font = '11px system-ui,sans-serif';
+  for (const m of marks) {
+    const x = X(m.E); c.strokeStyle = m.col; c.setLineDash([4, 3]); c.lineWidth = 1.2; c.beginPath(); c.moveTo(x, T - 2); c.lineTo(x, H - B); c.stroke(); c.setLineDash([]);
+    const tw = c.measureText(m.txt).width; let row = lastX.findIndex((lx) => x - tw / 2 > lx + 3); if (row < 0) row = lastX.indexOf(Math.min(...lastX));
+    lastX[row] = x + tw / 2; c.fillStyle = m.col; c.fillText(m.txt, x, 11 + row * 11);
+  }
+  if (q) { c.textAlign = 'right'; c.fillStyle = '#9aa3ad'; c.fillText('measured', W - 110, T + 10); c.fillStyle = '#1f5fbf'; c.fillText('background', W - 46, T + 10); c.fillStyle = '#c0392b'; c.fillText('fit', W - 16, T + 10); }
+  cv.geo = { W, L, R, a, b };
 }
 
 // --- EDS spectrum with the X-ray lines of the ticked elements (and the fit, once quantified)

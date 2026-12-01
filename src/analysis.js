@@ -74,3 +74,76 @@ function quantify(raw, els, { dE = 0.01, kV = 200, fwhm = 128 } = {}) {
   for (const r of res) if (r.chosen) { r.at = (100 * r.c) / tot; r.atErr = (100 * r.cs) / tot; }
   return { res, chi: +chi.toFixed(2), fit: Array.from(fit, (v) => Math.round(v * 10) / 10), fwhm, kV };
 }
+
+// ------------------------------------------------------------------ EELS
+// Ionization edges as TEM-view models them (the same onsets, shapes and per-atom strengths, so a fit with these shapes
+// gives the composition as this microscope's cross-sections do). Onset energies are tabulated values.
+const EELS_EDGES = [
+  { el: 'C', name: 'K', E: 284, kind: 'sharp', h: 1.0, elnes: [[285.2, 1.4, 0.4], [292, 5, 0.65], [300, 9, 0.3]] },
+  { el: 'N', name: 'K', E: 401, kind: 'sharp', h: 0.85, elnes: [[401.5, 1.2, 0.6], [407, 4, 0.4]] },
+  { el: 'O', name: 'K', E: 532, kind: 'sharp', h: 0.7, elnes: [[533, 1.8, 0.55], [538.5, 3.5, 0.45], [545, 7, 0.35]] },
+  { el: 'Si', name: 'L₂,₃', E: 99.8, kind: 'delayed', h: 2.4, delay: 7, elnes: [[100.3, 0.9, 0.25]] },
+  { el: 'Si', name: 'K', E: 1839, kind: 'sharp', h: 0.07 },
+  { el: 'P', name: 'L₂,₃', E: 132, kind: 'delayed', h: 1.8, delay: 6 },
+  { el: 'S', name: 'L₂,₃', E: 165, kind: 'delayed', h: 1.6, delay: 7 },
+  { el: 'Ti', name: 'L₃,₂', E: 456, kind: 'white', h: 0.9, so: 5.6, wl: [[458.6, 1.4, 1.7], [464.2, 1.6, 1.4]], wlReal: [[457.9, 0.7, 1.0], [460.2, 0.9, 1.2], [463.1, 0.8, 0.9], [465.5, 1.0, 1.1]] },
+  { el: 'Fe', name: 'L₃,₂', E: 707, kind: 'white', h: 0.45, so: 13, wl: [[709.6, 1.3, 1.75], [722.8, 1.6, 0.3]], wlReal: [[708.0, 0.8, 0.5], [709.6, 1.0, 1.6], [721.6, 1.1, 0.15], [723.0, 1.4, 0.18]] },
+  { el: 'Co', name: 'L₃,₂', E: 778, kind: 'white', h: 0.42, so: 15, wl: [[779.5, 1.3, 1.5], [794.5, 1.5, 0.42]] },
+  { el: 'Ni', name: 'L₃,₂', E: 854, kind: 'white', h: 0.4, so: 17.3, wl: [[855.3, 1.2, 1.3], [872.6, 1.4, 0.37]] },
+  { el: 'Cu', name: 'L₃,₂', E: 931, kind: 'delayed', h: 0.45, delay: 8 },
+  { el: 'Sr', name: 'M₄,₅', E: 133, kind: 'delayed', h: 1.1, delay: 22 },
+  { el: 'Sr', name: 'L₃', E: 1940, kind: 'sharp', h: 0.09 },
+  { el: 'Zr', name: 'M₄,₅', E: 180, kind: 'delayed', h: 1.0, delay: 25 },
+  { el: 'Ag', name: 'M₄,₅', E: 367, kind: 'delayed', h: 0.9, delay: 30 },
+  { el: 'Cs', name: 'M₅,₄', E: 725, kind: 'white', h: 0.4, so: 14, wl: [[727.5, 1.6, 1.4], [741.5, 1.7, 1.0]] },
+  { el: 'Br', name: 'L₃', E: 1550, kind: 'delayed', h: 0.1, delay: 25 },
+  { el: 'Au', name: 'M₄,₅', E: 2206, kind: 'delayed', h: 0.11, delay: 55 },
+  { el: 'Pb', name: 'M₅,₄', E: 2484, kind: 'delayed', h: 0.1, delay: 60 },
+];
+const EELS_ELS = [...new Set(EELS_EDGES.map((e) => e.el))];
+function erf(x) { const t = 1 / (1 + 0.3275911 * Math.abs(x)), y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; }
+const gpk = (E, c, w) => Math.exp(-0.5 * ((E - c) / w) ** 2);
+function edgeShape(e, E, res) { // per atom, arbitrary units
+  const d = E - e.E; if (d < -4 * res - 3) return 0;
+  const sw = res * 0.85 + 0.3, step = 0.5 * (1 + erf(d / sw)), tail = Math.pow(e.E / Math.max(E, e.E * 0.9), 3), base = e.h * Math.pow(100 / e.E, 1.5);
+  let s;
+  if (e.kind === 'delayed') s = step * (1 - Math.exp(-Math.max(d, 0) / e.delay)) * tail * 1.6;
+  else if (e.kind === 'white') { const step2 = 0.5 * (1 + erf((d - (e.so ?? 0)) / sw)); s = (tail * 0.35 * (2 * step + step2)) / 3; for (const [c, w, a] of e.wlReal || e.wl || []) s += a * gpk(E, c, Math.hypot(w, res * 0.42)); }
+  else s = step * tail;
+  if (e.elnes) for (const [c, w, a] of e.elnes) s += a * step * gpk(E, c, Math.hypot(w, res * 0.42));
+  return base * s;
+}
+function relKin(kV) { const g = 1 + (kV * 1e3) / 510998.95, b2 = 1 - 1 / (g * g); return { g, b2, T: 0.5 * 510998.95 * b2 }; }
+function eelsAngular(E, kV, beta) { const r = relKin(kV), r0 = relKin(200), th = (e, k) => Math.max(e, 0.5) / (2 * k.g * k.T), f = (k, b) => Math.log(1 + ((b * 1e-3) / th(E, k)) ** 2); return (f(r, beta) / f(r0, 20)) * (r0.b2 / r.b2); }
+// Fit: background B(E) = E^-r (a + b·angular factor) + the edges of the ticked elements (and carbon, from the support
+// film), each scaled by its number of atoms. r is found by a scan; the rest by weighted linear least squares.
+function quantifyEels(raw, els, { E0, dE, kV = 200, beta = 20, res = 0.7 } = {}) {
+  const n = raw.length, E = Array.from({ length: n }, (_, i) => E0 + i * dE), lo = Math.max(E0 + 5, 105), use = E.map((e) => e >= lo && e <= E0 + (n - 3) * dE);
+  const all = [...els, ...(['C'].filter((x) => !els.includes(x)))], cols = [];
+  for (const el of all) { const g = new Float64Array(n); for (const e of EELS_EDGES) if (e.el === el) for (let i = 0; i < n; i++) g[i] += edgeShape(e, E[i], res) * eelsAngular(E[i], kV, beta); cols.push(g); }
+  // noise: counting noise (∝ y) and the camera's fixed gain pattern (∝ y²), both estimated from the scatter between neighbouring channels
+  let s11 = 0, s12 = 0, s22 = 0, b1 = 0, b2 = 0;
+  for (let i = 2; i < n - 2; i++) { if (!use[i]) continue; const y = Math.max(raw[i], 1), d = raw[i] - (raw[i - 2] + raw[i + 2]) / 2, v = (d * d) / 1.5, w = 1 / (y * y); s11 += w * y * y; s12 += w * y * y * y; s22 += w * y ** 4; b1 += w * v * y; b2 += w * v * y * y; }
+  const det = s11 * s22 - s12 * s12, al = det ? Math.max(1e-3, (b1 * s22 - b2 * s12) / det) : 1, be = det ? Math.max(0, (b2 * s11 - b1 * s12) / det) : 0;
+  const ang = E.map((e) => eelsAngular(e, kV, beta)), wt = raw.map((y) => 1 / (al * Math.max(y, 1) + be * y * y));
+  const run = (r) => {
+    const bg1 = E.map((e) => Math.pow(e / 100, -r)), bg2 = bg1.map((b, i) => b * ang[i]), C = [...cols, bg1, bg2], m = C.length;
+    const AtA = Array.from({ length: m }, () => new Float64Array(m)), Atb = new Float64Array(m);
+    for (let i = 0; i < n; i++) { if (!use[i]) continue; for (let a = 0; a < m; a++) { const ca = C[a][i] * wt[i]; Atb[a] += ca * raw[i]; for (let b = a; b < m; b++) AtA[a][b] += ca * C[b][i]; } }
+    for (let a = 0; a < m; a++) for (let b = 0; b < a; b++) AtA[a][b] = AtA[b][a];
+    const [x, inv] = solve(AtA.map((q) => [...q]), [...Atb]);
+    let chi = 0, nu = 0; const fit = new Float64Array(n), bg = new Float64Array(n);
+    for (let i = 0; i < n; i++) { for (let a = 0; a < m; a++) fit[i] += x[a] * C[a][i]; bg[i] = fit[i]; for (let a = 0; a < els.length; a++) bg[i] -= x[a] * C[a][i]; /* under the particle edges: the power law and the carbon film */ if (use[i]) { chi += (raw[i] - fit[i]) ** 2 * wt[i]; nu++; } }
+    return { r, x, inv, fit, bg, chi: chi / Math.max(1, nu - m) };
+  };
+  let best = null; for (let r = 1.5; r <= 5.01; r += 0.1) { const t = run(r); if (!best || t.chi < best.chi) best = t; }
+  for (let r = best.r - 0.09; r <= best.r + 0.09; r += 0.01) { const t = run(r); if (t.chi < best.chi) best = t; }
+  const s2 = Math.max(1, best.chi), res2 = []; let tot = 0;
+  for (const [j, el] of all.entries()) {
+    const sig = Math.sqrt(Math.max(0, best.inv[j][j] * s2)), chosen = els.includes(el), c = chosen ? Math.max(0, best.x[j]) : 0; tot += c;
+    let counts = 0; for (let i = 0; i < n; i++) if (use[i]) counts += best.x[j] * cols[j][i]; // signal counts above the background
+    res2.push({ el, edges: EELS_EDGES.filter((e) => e.el === el && e.E > E0 && e.E < E[n - 1]).map((e) => `${e.name} ${e.E} eV`).join(', ') || 'no edge in this range', counts: Math.round(counts), cErr: Math.round(best.x[j] ? (counts * sig) / Math.abs(best.x[j]) : 0), c, cs: sig, chosen });
+  }
+  for (const r of res2) if (r.chosen) { r.at = tot ? (100 * r.c) / tot : 0; r.atErr = tot ? (100 * r.cs) / tot : 0; }
+  return { res: res2, chi: +best.chi.toFixed(2), r: +best.r.toFixed(2), fit: Array.from(best.fit, (v) => Math.round(v * 10) / 10), bg: Array.from(best.bg, (v) => Math.round(v * 10) / 10) };
+}
