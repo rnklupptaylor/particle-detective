@@ -331,9 +331,9 @@ function editor(s, T, nos) {
   const ahead = nos.length - T.length;
   if (ahead) h += `<div class="msg info">${ahead} of the selected particles already have this step. The check applies to ${listNos(T)}.</div>`;
   if (s === 'el') {
-    h += `<p class="q"><b>Which elements does the particle contain?</b> Click an element; hold <kbd>Ctrl</kbd> (or <kbd>⌘</kbd>) to add more.</p>
+    h += `<p class="q"><b>Which elements does the particle contain?</b> Click every element it contains. Click an element again to remove it.</p>
       <div class="pt-table" id="ptable">${ptable()}</div>
-      <div class="row"><span>Selected:</span><span class="selected-els" id="elsel">${enOrder(draft.el).join(', ') || '–'}</span><span class="sp"></span><button id="elclear">Clear</button></div>
+      <div class="row"><span>Selected:</span><span class="selected-els" id="elsel">${enOrder(draft.el).join(', ') || '–'}</span><span class="sp"></span><button id="elclear">Clear all</button></div>
       <p class="hint">Use EDS (or EELS) in TEM-view: spectra or element maps of the particle. The carbon support film and the copper grid give signals too, and they are not part of the particle.</p>`;
   } else if (s === 'mo') {
     h += `<p class="q"><b>How are the materials arranged in the particle?</b></p><div class="morph">${MORPH.map((m) => `<label><input type="radio" name="mo" value="${m.id}" ${draft.mo === m.id ? 'checked' : ''}><svg viewBox="0 0 46 34">${m.icon}</svg><div><b>${m.name}</b><span>${m.desc}</span></div></label>`).join('')}</div>
@@ -375,9 +375,9 @@ function ptable() {
 function wire(step, T) {
   $('#goto')?.addEventListener('click', () => tvGo([...sel][0], 'find'));
   $('#snap')?.addEventListener('click', () => tvGo([...sel][0], 'snap'));
-  $$('#ptable .el[data-s]').forEach((el) => el.addEventListener('click', (e) => {
-    const s = el.dataset.s, add = e.ctrlKey || e.metaKey || e.shiftKey || multiOn();
-    if (add) { draft.el.has(s) ? draft.el.delete(s) : draft.el.add(s); } else { const was = draft.el.size === 1 && draft.el.has(s); draft.el = new Set(was ? [] : [s]); }
+  $$('#ptable .el[data-s]').forEach((el) => el.addEventListener('click', () => {
+    const s = el.dataset.s; // each click adds or removes one element
+    if (draft.el.has(s)) draft.el.delete(s); else draft.el.add(s);
     $$('#ptable .el[data-s]').forEach((x) => x.classList.toggle('on', draft.el.has(x.dataset.s)));
     $('#elsel').textContent = enOrder(draft.el).join(', ') || '–';
   }));
