@@ -44,7 +44,7 @@ async function addFiles(list) {
   render(errs);
 }
 const fmt = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '');
-const COLS = [['name', 'Student'], ['stars', 'Stars'], ['solved', 'Solved'], ['F', 'F'], ['A', 'A'], ['U', 'U'], ['att', 'Checks'], ['acc', 'Stars per check'], ['nb', 'Measurements'], ['saved', 'Saved']];
+const COLS = [['name', 'IdM'], ['stars', 'Stars'], ['solved', 'Solved'], ['F', 'F'], ['A', 'A'], ['U', 'U'], ['att', 'Checks'], ['acc', 'Stars per check'], ['nb', 'Measurements'], ['saved', 'Saved']];
 const val = (s, k) => (k === 'stars' ? s.tot : LETTERS.includes(k) ? s.per[k] : s[k]);
 function render(errs = []) {
   $('#csv').disabled = $('#clear').disabled = !students.length;

@@ -2,7 +2,7 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.6', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.7', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
@@ -549,6 +549,8 @@ async function load(text, from) {
 function note(t) { const n = $('#note'); n.textContent = t; n.hidden = false; clearTimeout(note.t); note.t = setTimeout(() => { n.hidden = true; }, 4000); }
 const savedLocal = () => { try { return localStorage.getItem(APP.key); } catch { return null; } };
 $('#btnSave').onclick = saveLocal; $('#btnDown').onclick = download;
+const idmOk = (t) => /^[a-z]{2}\d{2}$/.test(t);
+const idmOf = (t) => String(t ?? '').trim().toLowerCase();
 const fileName = (t) => t.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
 const COURSE_LINK = (new URLSearchParams(location.search).get('course') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 function statusData(name) { // answers and attempts, no notebook
@@ -559,29 +561,28 @@ function statusData(name) { // answers and attempts, no notebook
 function share() {
   const d = statusData('');
   $('#shareSum').innerHTML = `You have <b>${d.stars}</b> stars and <b>${d.solved}</b> of ${P.size} particles solved.`;
-  $('#shCode').value = S.share?.code ?? COURSE_LINK; $('#shNick').value = S.share?.nick ?? ''; $('#shMsg').innerHTML = $('#shFileMsg').innerHTML = '';
+  $('#shCode').value = S.share?.code ?? COURSE_LINK; $('#shNick').value = idmOk(idmOf(S.name)) ? idmOf(S.name) : ''; $('#shMsg').innerHTML = $('#shFileMsg').innerHTML = '';
   $('#shareModal').hidden = false;
 }
 async function sendShare() {
-  const code = $('#shCode').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), nick = $('#shNick').value.trim().replace(/\s+/g, ' ');
+  const code = $('#shCode').value.toUpperCase().replace(/[^A-Z0-9]/g, ''), nick = idmOf($('#shNick').value);
   const msg = (t, ok) => { $('#shMsg').innerHTML = `<div class="msg ${ok ? 'ok' : 'bad'}">${t}</div>`; };
   if (!code) return msg('Type the course code.');
-  if (!nick) return msg('Choose a nickname (not your real name).');
-  const name = $('#student').value.trim();
-  if (name && nick.toLowerCase().includes(name.toLowerCase().split(/\s+/)[0]) && name.length > 2) return msg('This nickname contains your name. Choose a nickname that does not identify you.');
+  if (!idmOk(nick)) return msg('Type the first four characters of your FAU IdM ID: two letters and two digits, for example ab12.');
+  S.name = nick; $('#student').value = nick;
   S.share = { token: S.share?.token ?? [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join(''), code, nick }; dirty = true;
   $('#shSend').disabled = true; msg('Sending…', true);
   try {
     const r = await fetch('/api/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, nick, token: S.share.token, data: statusData(nick) }) });
     const o = await r.json().catch(() => ({}));
     if (!r.ok) msg(esc(o.error || `The server answered ${r.status}.`));
-    else msg(`Sent to the course <b>${esc(o.course)}</b> as <b>${esc(nick)}</b> at ${new Date(o.saved).toLocaleTimeString([], { timeStyle: 'short' })}. Save your progress too, so that you keep the same nickname next time.`, true);
+    else msg(`Sent to the course <b>${esc(o.course)}</b> as <b>${esc(nick)}</b> at ${new Date(o.saved).toLocaleTimeString([], { timeStyle: 'short' })}. Save your progress too: then you can send again from this browser or with your progress file.`, true);
   } catch { msg('Could not reach the server. Check your internet connection, or download a status file and email it (below).'); }
   $('#shSend').disabled = false;
 }
 function shareFile() {
-  const name = $('#shNick').value.trim().replace(/\s+/g, ' ');
-  if (!name) { $('#shFileMsg').innerHTML = '<div class="msg bad">Type your nickname above first.</div>'; $('#shNick').focus(); return; }
+  const name = idmOf($('#shNick').value);
+  if (!idmOk(name)) { $('#shFileMsg').innerHTML = '<div class="msg bad">Type the first four characters of your FAU IdM ID above first.</div>'; $('#shNick').focus(); return; }
   const d = statusData(name), fn = `particle-detective-status-${fileName(name)}-${new Date().toISOString().slice(0, 10)}.json`;
   const b = new Blob([JSON.stringify(d)], { type: 'application/json' }), u = URL.createObjectURL(b), a = document.createElement('a');
   a.href = u; a.download = fn; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
@@ -598,7 +599,7 @@ function renderStart() {
   try { const d = JSON.parse(s); when = `${d.name ? d.name + ', ' : ''}saved ${new Date(d.saved).toLocaleString()}`; } catch { /* nothing saved */ }
   $('#stContinue').hidden = !s; $('#stContinue').textContent = `Continue my saved work (${when})`;
 }
-$('#stNew').onclick = () => { S = fresh(); S.name = $('#stName').value.trim(); $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
+$('#stNew').onclick = () => { const id = idmOf($('#stName').value); if (!idmOk(id)) { $('#stMsg').innerHTML = '<p class="msg bad">Type the first four characters of your FAU IdM ID: two letters and two digits, for example ab12.</p>'; $('#stName').focus(); return; } S = fresh(); S.name = id; $('#student').value = S.name; verifyAll().then(() => { paint(); renderPanel(); }); $('#startModal').hidden = true; };
 $('#stContinue').onclick = async () => { if (await load(savedLocal(), 'this browser')) $('#startModal').hidden = true; };
 $('#stOpen').onclick = () => $('#fileIn').click();
 $('#student').addEventListener('input', () => { S.name = $('#student').value.trim(); dirty = true; });

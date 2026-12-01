@@ -40,12 +40,12 @@ async function api(req, env, path) {
   // a student sends a status: { code, nick, token, data }
   if (path === '/api/status' && req.method === 'POST') {
     const b = await body(req), code = normCode(b.code), nick = normNick(b.nick), token = String(b.token ?? '');
-    if (!nick) return err('Choose a nickname.');
+    if (!nick) return err('Type the first four characters of your FAU IdM ID.');
     if (token.length < 16) return err('Bad request.');
     if (!b.data || b.data.app !== 'fau-particle-detective' || typeof b.data.recs !== 'object') return err('This is not a Particle Detective status.');
     const c = await course(db, code); if (!c) return err(`There is no course with the code ${code || '(empty)'}. Check the code.`, 404);
     const th = await sha(token), old = await db.prepare('SELECT token_hash FROM statuses WHERE code = ? AND nick = ?').bind(code, nick).first();
-    if (old && old.token_hash !== th) return err(`Someone else in this course already uses the nickname "${nick}". Choose another one.`, 409);
+    if (old && old.token_hash !== th) return err(`The code ${nick} has already been used to send from another browser. If that was you, open your progress file there (or here with Open file) and send again from it. If not, tell the course organiser.`, 409);
     if (!old) { const n = await db.prepare('SELECT COUNT(*) AS n FROM statuses WHERE code = ?').bind(code).first(); if (n.n >= MAX_STUDENTS) return err('This course is full.', 403); }
     const data = { ...b.data, name: nick }, saved = new Date().toISOString();
     await db.prepare('INSERT INTO statuses (code, nick, token_hash, saved, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (code, nick) DO UPDATE SET saved = excluded.saved, data = excluded.data')
