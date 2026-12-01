@@ -246,12 +246,12 @@ function renderPanel() {
   let h = one
     ? `<h2>Particle ${nos[0]} <small class="sub">· letter ${P.get(nos[0]).L}</small> ${starStr(starsOf(nos[0]))}</h2>
        <p class="sub">Stage position in TEM-view (letter ${P.get(nos[0]).L}): x = ${P.get(nos[0]).s[0].toFixed(1)} nm, y = ${P.get(nos[0]).s[1].toFixed(1)} nm</p>
-       <section class="meas"><h3>Manual measurements</h3>
-       <div class="row"><button id="goto">Find particle in TEM-view</button><button id="snap">Keep what TEM-view shows</button></div>
-       <p class="hint">TEM-view loads letter ${P.get(nos[0]).L} and centres this particle. Then use the microscope yourself. <b>Keep what TEM-view shows</b> puts the current image, pattern or spectrum into the notebook of the particle in the middle of the field of view.</p>
-       <h3>Automated measurements</h3>
+       <section class="meas"><h3>Automated measurements</h3>
        <div class="row rec"><button data-task="tem">TEM image</button><button data-task="stem">HAADF-STEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button><button data-task="eels">EELS spectrum</button></div>
        <p class="hint">TEM-view centres the particle, records the measurement and sends it to the notebook below. Images show the whole particle at full resolution (TEM-view records several fields of view and stitches them). Diffraction spots are measured, and EDS spectra can be quantified there.</p>
+       <h3>Manual measurements</h3>
+       <div class="row"><button id="goto">Find particle in TEM-view</button><button id="snap">Keep what TEM-view shows</button></div>
+       <p class="hint">TEM-view loads letter ${P.get(nos[0]).L} and centres this particle. Then use the microscope yourself. <b>Keep what TEM-view shows</b> puts the current image, pattern or spectrum into the notebook of the particle in the middle of the field of view.</p>
        <div id="tvStatus" hidden></div></section>
        <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
        <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">${flash?.top ? flash.html : ''}`
