@@ -9,6 +9,8 @@
   },
   // course sharing: one D1 database, created automatically on the first deploy (free plan)
   "d1_databases": [{ "binding": "DB" }],
+  // keep variables set in the Cloudflare dashboard when deploying (the course email uses RESEND_KEY and NOTIFY_TO)
+  "keep_vars": true,
   "observability": { "enabled": false },
   "workers_dev": true,
   "preview_urls": true,
