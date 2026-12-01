@@ -2,11 +2,11 @@
    The answers are stored only as salted SHA-256 hashes (one per particle and step). */
 'use strict';
 const DATA = window.SPECIMEN;
-const APP = { name: 'Particle Detective', version: '0.7', key: 'fau-particle-detective' };
+const APP = { name: 'Particle Detective', version: '0.8', key: 'fau-particle-detective' };
 const TEMVIEW = 'https://advanced-em.github.io/TEM-view/?script';
 const XYZ_MB = { F: 21, A: 15, U: 14 };
 const STEPS = ['el', 'mo', 'fo', 'st'];
-const STEP_NAMES = { el: 'Elements', mo: 'Morphology', fo: 'Formula', st: 'Crystal structure' };
+const STEP_NAMES = { el: 'Elements', mo: 'Morphology', fo: 'Stoichiometry', st: 'Crystal structure' };
 
 // ------------------------------------------------------------------ chemistry tables
 const SYM = 'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og'.split(' ');
@@ -95,6 +95,10 @@ async function verify(no) { // recompute the stars from the stored answers (a pr
   if (r && h) {
     if (r.el) p.el = (await H(no, 'el', canon('el', r.el))) === h.el;
     if (p.el && r.mo) p.mo = (await H(no, 'mo', moCanon(r.mo, r.shape))) === h.mo;
+    if (p.mo && !r.fo && r.el.length === 1 && MO[r.mo]?.roles.length === 1) { // one element in one part: the stoichiometry is obvious, its star is free
+      const fo = [{ [r.el[0]]: 1 }];
+      if ((await H(no, 'fo', canon('fo', fo, r.mo))) === h.fo) { r.fo = fo; r.foFree = true; dirty = true; }
+    }
     if (p.mo && r.fo) p.fo = (await H(no, 'fo', canon('fo', r.fo, r.mo))) === h.fo;
     if (p.fo && r.st) p.st = (await H(no, 'st', canon('st', { parts: r.fo, st: r.st }, r.mo))) === h.st;
   }
@@ -248,8 +252,9 @@ function renderPanel() {
        <div class="row rec"><button data-task="tem">TEM image</button><button data-task="diff">Diffraction (SAED)</button><button data-task="eds">EDS spectrum</button></div>
        <p class="hint">Each button gives a script that centres the particle, records the measurement and sends it to the notebook below. Diffraction spots are measured, and EDS spectra can be quantified there.</p></section>
        <details class="acc" id="accNb" ${accOpen.nb ? 'open' : ''}><summary>Notebook <span class="sub" id="nbCnt">${nbLabel(nos[0])}</span></summary>${notebookHtml(nos[0])}</details>
-       <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">`
+       <details class="acc" id="accId" ${accOpen.id ? 'open' : ''}><summary>Submit particle identity ${starStr(starsOf(nos[0]))}</summary><div class="accb">${flash?.top ? flash.html : ''}`
     : `<h2>${nos.length} particles selected</h2><p class="sub">${listNos(nos)}. Your answer is checked for each particle separately.</p>`;
+  if (flash?.top) { if (!one) h += flash.html; flash = null; }
   STEPS.forEach((s, i) => {
     const doneAll = nos.every((n) => passOf(n)[s]), cur = s === step, locked = i > minIdx;
     h += `<section class="step ${doneAll ? 'done' : ''} ${locked ? 'locked' : ''}"><div class="sh"><span class="num">${doneAll ? '★' : i + 1}</span>${STEP_NAMES[s]}</div>`;
@@ -301,14 +306,16 @@ async function applyCopy() {
   if (part.length) m.push(`<div class="msg bad">Only partly the same as particle ${from}: ${listNos(part)}. The steps that agree have their stars.</div>`);
   if (none.length) m.push(`<div class="msg bad">Not the same kind (the elements differ): ${listNos(none)}.</div>`);
   if (had.length) m.push(`<div class="msg info">Already solved before: ${listNos(had)}.</div>`);
-  sel = new Set([from]); draft = null; flash = { html: m.join('') }; paint(); renderPanel();
+  const failed = [...part, ...none];
+  if (failed.length) m.push(`<div class="msg info">${failed.length > 1 ? `Particles ${listNos(failed)} are` : `Particle ${failed[0]} is`} now selected, so you can see what is still missing.</div>`);
+  sel = new Set(failed.length ? failed : [from]); draft = null; flash = { html: m.join(''), top: failed.length > 0 }; if (failed.length) accOpen.id = true; paint(); renderPanel();
 }
 function doneText(no, s) {
   const r = S.recs[no];
   if (s === 'el') return `<span class="answer">${enOrder(r.el).join(', ')}</span>`;
   if (s === 'mo') return `<span class="answer">${MO[r.mo].name}${SHAPED[r.mo] ? `, ${SHAPES.find((x) => x[0] === r.shape)[1].toLowerCase()}${r.mo === 'coreshell' ? ' core' : ''}` : ''}</span>`;
   const m = MO[r.mo];
-  if (s === 'fo') return r.fo.map((d, i) => `${m.roles[i]}: <span class="answer">${fhtml(d)}</span>`).join('<br>');
+  if (s === 'fo') return r.fo.map((d, i) => `${m.roles[i]}: <span class="answer">${fhtml(d)}</span>`).join('<br>') + (r.foFree ? ' <span class="hint">(a single element: this star is free)</span>' : '');
   return r.fo.map((d, i) => `${m.roles[i]} (${fhtml(d)}): <span class="answer">${structName(r.st[i])}</span>`).join('<br>');
 }
 function structName(v) {
@@ -404,12 +411,11 @@ async function check(step, T) {
   dirty = true;
   const parts = [];
   if (ok.length) parts.push(`<div class="msg ok">★ Correct${T.length > 1 ? ` for ${listNos(ok)}` : ''}: ${STEP_NAMES[step].toLowerCase()}.</div>`);
-  if (bad.length) parts.push(`<div class="msg bad">${T.length > 1 ? `Not correct for ${listNos(bad)}.${ok.length ? ' <button class="link" id="keepbad">Select only these</button>' : ''}` : 'Not correct yet. Look again with the microscope and try once more.'}</div>`);
+  if (bad.length) parts.push(`<div class="msg bad">${T.length > 1 ? `Not correct for ${listNos(bad)}.${ok.length ? ` ${bad.length > 1 ? 'They are' : 'It is'} now selected, so you can see what is missing.` : ''}` : 'Not correct yet. Look again with the microscope and try once more.'}</div>`);
   flash = { html: parts.join('') };
-  const keep = bad;
   if (ok.length) draft = null;
+  if (ok.length && bad.length) { sel = new Set(bad); flash.top = true; accOpen.id = true; }
   paint(); renderPanel();
-  $('#keepbad')?.addEventListener('click', () => select(new Set(keep)));
 }
 
 // ------------------------------------------------------------------ TEM-view
@@ -611,7 +617,7 @@ $('#btnTable').onclick = () => {
     const r = S.recs[n], p = passOf(n), m = MO[r.mo];
     return `<tr><td>${n}</td><td>${P.get(n).L}</td><td>${starStr(starsOf(n))}</td><td>${p.el ? enOrder(r.el).join(', ') : ''}</td><td>${p.mo ? m.name : ''}</td><td>${p.fo ? r.fo.map((d, i) => (r.fo.length > 1 ? m.roles[i] + ': ' : '') + fhtml(d)).join('<br>') : ''}</td><td>${p.st ? r.st.map(structName).join('<br>') : ''}</td></tr>`;
   }).join('');
-  $('#tableBody').innerHTML = rows ? `<table class="mine"><tr><th>No.</th><th>Letter</th><th>Stars</th><th>Elements</th><th>Morphology</th><th>Formula</th><th>Structure</th></tr>${rows}</table>` : '<p>No stars yet.</p>';
+  $('#tableBody').innerHTML = rows ? `<table class="mine"><tr><th>No.</th><th>Letter</th><th>Stars</th><th>Elements</th><th>Morphology</th><th>Stoichiometry</th><th>Structure</th></tr>${rows}</table>` : '<p>No stars yet.</p>';
   $('#tableModal').hidden = false;
 };
 $('#tableClose').onclick = () => { $('#tableModal').hidden = true; };
