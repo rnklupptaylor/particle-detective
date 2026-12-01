@@ -589,14 +589,14 @@ function tvSend(c) { c.id = `c${++tv.seq}`; tvPost(c); tvStatus(`TEM-view: ${cmd
 // Every TEM-view button lands here. Connected: the command goes straight to TEM-view. Not connected: the connect guide opens
 // (once per TEM-view session) and the command follows as soon as TEM-view is connected.
 async function openTemview(target, task = 'find', first = false) {
-  const cmd = cmdFor(target, task), w = tvWindow();
+  const cmd = cmdFor(target, task), w = tv.win && !tv.win.closed ? tv.win : null; // TEM-view opens only when the student asks for it
   if (w && (await tvPing())) { tv.ok = true; tvBadge(); if (cmd) tvSend(cmd); else tvStatus('TEM-view is connected.', 'ok'); return; }
   tv.ok = false; tvBadge(); tv.pending = cmd;
   const copied = await copy(script());
   $('#tvTitle').textContent = first ? 'Last step before you start: connect TEM-view' : 'Connect TEM-view';
-  $('#tvLead').innerHTML = `Particle Detective works the TEM-view microscope for you: it moves the stage, records images, diffraction patterns and spectra, and files them in your notebook. For that, TEM-view needs a short connection text, once each time you open TEM-view. ${copied ? 'It is already copied for you.' : 'Copy it with the button at the bottom.'} You do not need to read or understand it.`;
-  $('#tvOpenMsg').innerHTML = w ? 'TEM-view has opened in another tab of this browser (look at the tabs at the top of the window).' : 'Your browser did not open TEM-view. <a href="#" id="tvOpen">Open TEM-view here</a>.';
-  $('#tvOpen')?.addEventListener('click', (e) => { e.preventDefault(); tvWindow(); $('#tvOpenMsg').textContent = 'TEM-view has opened in another tab of this browser.'; });
+  $('#tvLead').innerHTML = `Particle Detective works the TEM-view microscope for you: it moves the stage, records images, diffraction patterns and spectra, and files them in your notebook. For that, TEM-view needs a short connection text, once each time you open TEM-view. ${copied ? 'It is already copied for you.' : 'Copy it with the button at the bottom.'} You do not need to read or understand it. Read the three steps first, then press <b>Open TEM-view</b>. You can come back to this tab at any time to see them again.`;
+  $('#tvOpenMsg').innerHTML = `<button class="primary" id="tvOpen">${w ? 'Go to TEM-view' : 'Open TEM-view'}</button>`;
+  $('#tvOpen').onclick = () => { copy(script()); tvWindow()?.focus(); $('#tvOpen').textContent = 'Go to TEM-view'; };
   $('#tvScript').value = script(); $('#tvCopy').textContent = copied ? 'Copy again' : 'Copy the connection text';
   $('#tvModal').hidden = false;
   clearInterval(tv.poll); // TEM-view cannot always reach this page first, so keep asking until it answers

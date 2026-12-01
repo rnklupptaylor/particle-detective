@@ -182,3 +182,4 @@ td.refl span{display:inline-block;margin-right:6px;white-space:nowrap}
 td.refl span.st{font-weight:700}
 td.refl span.wk{color:var(--muted)}
 .hit,td.refl span.hit{background:#ffe08a;color:#1c2430;border-radius:3px;padding:0 2px}
+#tvOpenMsg{display:block;margin:8px 0}
