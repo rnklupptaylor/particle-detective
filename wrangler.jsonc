@@ -14,7 +14,7 @@
   "observability": { "enabled": false },
   "workers_dev": true,
   // Own address; the workers.dev address above keeps working.
-  "routes": [{ "pattern": "particle-detective.tinymatter.org", "custom_domain": true }],
+  "routes": [{ "pattern": "particle-detective.tinymatter.app", "custom_domain": true }],
   "preview_urls": true,
   "previews": {}
 }
