@@ -7,7 +7,7 @@ Students click a particle on the silhouette of the specimen and answer four ques
 the elements, the morphology, the chemical formula of each part, and whether each part is a perfect crystal,
 a defective crystal or amorphous. Progress is saved in the browser or as a file.
 
-- **Live:** https://particle-detective.ipt-apps.workers.dev
+- **Live:** https://particle-detective.tinymatter.app
 - **Loading a letter into TEM-view:** the app copies a short Python script and opens TEM-view's Python window; the
   script downloads the letter's atoms (`xyz/FAU_big_*.xyz.gz`) from this site and moves the stage to a particle.
 - The answers are not in this repository: the page holds only salted hashes, one per particle and question.
